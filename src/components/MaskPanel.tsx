@@ -1,5 +1,5 @@
 import { Circle, Lasso, Loader2, Sparkles } from 'lucide-react';
-import type { DetectState, MaskSettings } from '../types';
+import type { DetectState, MaskSettings, PrecisionSettings } from '../types';
 import { Button } from './ui/Button';
 import { Section } from './ui/Section';
 import { Slider } from './ui/Slider';
@@ -17,6 +17,28 @@ interface MaskPanelProps {
   onAutoMargin: (v: number) => void;
   hasAuto: boolean;
   maxFeather: number;
+  precision: PrecisionSettings;
+  onPrecision: (p: PrecisionSettings) => void;
+  /** estado de la segmentación de tu foto */
+  segState: DetectState;
+  sceneSegReady: boolean;
+  hasScene: boolean;
+}
+
+function Toggle({ label, hint, checked, onChange }: { label: string; hint: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="flex cursor-pointer items-start gap-3">
+      <span className="relative mt-0.5 inline-flex shrink-0">
+        <input type="checkbox" className="peer sr-only" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        <span className="h-5 w-9 rounded-full bg-zinc-700 transition-colors peer-checked:bg-sky-500" />
+        <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4" />
+      </span>
+      <span className="text-xs leading-snug">
+        <span className="block text-zinc-200">{label}</span>
+        <span className="text-zinc-500">{hint}</span>
+      </span>
+    </label>
+  );
 }
 
 export function MaskPanel(p: MaskPanelProps) {
@@ -35,6 +57,36 @@ export function MaskPanel(p: MaskPanelProps) {
         {p.hasAuto && shape?.kind === 'polygon' && (
           <Slider label="Margen del contorno" unit="%" value={p.autoMargin} min={-25} max={30} defaultValue={-4} onChange={p.onAutoMargin} />
         )}
+      </Section>
+      <Section title="Precisión (pelo y fondo)">
+        <p className={`flex items-center gap-1.5 text-xs ${p.segState === 'error' ? 'text-amber-300/90' : p.segState === 'done' ? 'text-emerald-300/90' : 'text-zinc-500'}`}>
+          {p.segState === 'loading' && <Loader2 size={12} className="animate-spin" />}
+          {p.segState === 'loading'
+            ? 'Analizando pelo y fondo de tu foto…'
+            : p.segState === 'done'
+              ? 'Pelo y fondo de tu foto detectados.'
+              : p.segState === 'error'
+                ? 'No se pudo analizar el pelo de esta foto.'
+                : 'Se analizará al detectar la cara.'}
+        </p>
+        <Toggle
+          label="Quitar mi pelo de la frente"
+          hint="El flequillo y las sienes de tu foto no se pegan. La barba se conserva."
+          checked={p.precision.hair}
+          onChange={(v) => p.onPrecision({ ...p.precision, hair: v })}
+        />
+        <Toggle
+          label="Quitar el fondo de los bordes"
+          hint="Evita que se cuele lo que hay detrás de tu cara."
+          checked={p.precision.background}
+          onChange={(v) => p.onPrecision({ ...p.precision, background: v })}
+        />
+        <Toggle
+          label="Respetar el pelo de la escena"
+          hint={p.hasScene ? (p.sceneSegReady ? 'Su flequillo queda por delante de tu cara.' : 'Analizando el pelo de la escena…') : 'Se activa al detectar la cara de la escena.'}
+          checked={p.precision.sceneHair}
+          onChange={(v) => p.onPrecision({ ...p.precision, sceneHair: v })}
+        />
       </Section>
       <Section title="Forma y borde">
         <div className="grid grid-cols-2 gap-2">

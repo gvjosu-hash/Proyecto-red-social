@@ -4,6 +4,7 @@ import { drawComposite, get2d } from '../utils/imageProcessing';
 import { DEG, bgToLayer, dist, layerToBg } from '../utils/geometry';
 import { Viewport } from './Viewport';
 import type { WarpMesh } from '../utils/warp';
+import type { PlacedMask } from '../utils/segmentation';
 
 interface CanvasEditorProps {
   bg: HTMLImageElement;
@@ -28,6 +29,8 @@ interface CanvasEditorProps {
   warp: WarpMesh | null;
   /** contorno de la cara de la escena, para mostrarlo como guía */
   sceneOutline: Vec2[] | null;
+  /** pelo de la escena dibujado por delante del rostro */
+  overlay: PlacedMask | null;
   onTransform: (t: Transform) => void;
   onTransformEnd: () => void;
   /** coordenadas y radio en píxeles del recorte */
@@ -71,10 +74,10 @@ export function CanvasEditor(props: CanvasEditorProps) {
     const id = requestAnimationFrame(() => {
       const c = canvasRef.current;
       if (!c) return;
-      drawComposite(get2d(c), bg, face, t, props.adjustments, !props.showOriginal);
+      drawComposite(get2d(c), bg, face, t, props.adjustments, !props.showOriginal, props.overlay);
     });
     return () => cancelAnimationFrame(id);
-  }, [bg, face, t, props.adjustments, props.showOriginal, props.renderTick]);
+  }, [bg, face, t, props.adjustments, props.showOriginal, props.renderTick, props.overlay]);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => setAltDown(e.altKey);

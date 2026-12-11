@@ -8,6 +8,7 @@ import type {
   MaskSettings,
   MaskShape,
   PanelTab,
+  PrecisionSettings,
   SourcePhoto,
   Tool,
   Transform,
@@ -26,6 +27,7 @@ import { BrushPanel } from './components/BrushPanel';
 import { TabBar } from './components/PanelTabs';
 import { ShapePanel } from './components/ShapePanel';
 import { computeWarpMesh, renderWarp, type WarpMesh } from './utils/warp';
+import { buildKeepMask, buildSceneHairOverlay, headRegion, segmentRegion, type SegMask } from './utils/segmentation';
 import { useHistory, type HistoryEntry } from './hooks/useHistory';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { computeTransfer } from './utils/colorMath';
@@ -124,6 +126,8 @@ export default function App() {
   const [sceneFace, setSceneFace] = useState<FaceKeypoints | null>(null);
   const [showOutline, setShowOutline] = useState(false);
   const [detectingScene, setDetectingScene] = useState(false);
+  const [sceneSeg, setSceneSeg] = useState<SegMask | null>(null);
+  const [precision, setPrecision] = useState<PrecisionSettings>({ hair: true, background: true, sceneHair: true });
 
   const active = sources.find((s) => s.id === activeId) ?? null;
 
@@ -228,10 +232,24 @@ export default function App() {
         setSources((list) =>
           list.map((x) =>
             x.id === id
-              ? { ...x, detect: 'done', keypoints: kp, analysis, mask: { ...x.mask, shape: { kind: 'polygon', points: scalePolygon(kp.oval, 1 + margin / 100) } } }
+              ? {
+                  ...x,
+                  detect: 'done',
+                  keypoints: kp,
+                  analysis,
+                  segState: 'loading',
+                  mask: { ...x.mask, shape: { kind: 'polygon', points: scalePolygon(kp.oval, 1 + margin / 100) } },
+                }
               : x,
           ),
         );
+        // Segmentación pelo/fondo para afinar el recorte (no bloquea la composición)
+        segmentRegion(s.image, headRegion(kp, s.image.naturalWidth, s.image.naturalHeight))
+          .then((seg) => updateSource(id, { seg, segState: seg ? 'done' : 'error' }))
+          .catch((e) => {
+            console.warn(e);
+            updateSource(id, { segState: 'error' });
+          });
       } catch (e) {
         console.warn(e);
         updateSource(id, { detect: 'error' });
@@ -257,6 +275,8 @@ export default function App() {
           detect: 'loading',
           score: null,
           mirror: false,
+          seg: null,
+          segState: 'idle',
         });
       } catch (e) {
         notify((e as Error).message);
@@ -288,6 +308,36 @@ export default function App() {
     }
   };
 
+  // ------------------------------------------------- precisión del recorte
+  const activeSeg = active?.seg ?? null;
+  const activeKpForSeg = active?.keypoints ?? null;
+  /** máscara "qué conservar" de tu foto (sin el pelo de la frente ni el fondo) */
+  const keepMask = useMemo(
+    () =>
+      activeSeg && activeKpForSeg && (precision.hair || precision.background)
+        ? buildKeepMask(activeSeg, activeKpForSeg, { hair: precision.hair, background: precision.background })
+        : null,
+    [activeSeg, activeKpForSeg, precision.hair, precision.background],
+  );
+
+  // Segmentar la cara de la escena para respetar su pelo
+  useEffect(() => {
+    setSceneSeg(null);
+    if (!sceneFace || !bg) return;
+    let alive = true;
+    segmentRegion(bg.image, headRegion(sceneFace, bg.image.naturalWidth, bg.image.naturalHeight))
+      .then((seg) => alive && setSceneSeg(seg))
+      .catch((e) => console.warn(e));
+    return () => {
+      alive = false;
+    };
+  }, [sceneFace, bg]);
+
+  const hairOverlay = useMemo(
+    () => (precision.sceneHair && sceneSeg && sceneFace && bg ? buildSceneHairOverlay(bg.image, sceneSeg, sceneFace) : null),
+    [precision.sceneHair, sceneSeg, sceneFace, bg],
+  );
+
   // ------------------------------------------------------ capa del rostro
   const maxLayerDim = isMobile ? 1024 : 1400;
   useEffect(() => {
@@ -295,8 +345,8 @@ export default function App() {
       setLayer(null);
       return;
     }
-    setLayer(buildFaceLayer(active.image, active.mask, active.id, maxLayerDim));
-  }, [active?.id, active?.image, active?.mask, maxLayerDim]);
+    setLayer(buildFaceLayer(active.image, active.mask, active.id, maxLayerDim, keepMask));
+  }, [active?.id, active?.image, active?.mask, maxLayerDim, keepMask]);
 
   /** Aplica una alineación con la cara de la escena (y opcionalmente iguala el tono). */
   const applyAlignment = useCallback(
@@ -703,7 +753,7 @@ export default function App() {
     setExporting(true);
     try {
       const type = format === 'png' ? 'image/png' : 'image/jpeg';
-      const blob = await exportComposite(bg.image, faceCanvas, doc.transform, doc.adjustments, type, quality);
+      const blob = await exportComposite(bg.image, faceCanvas, doc.transform, doc.adjustments, type, quality, hairOverlay);
       const name = `${bg.name.replace(/\.[^.]+$/, '')}-faceblend.${format}`;
       if (share) {
         try {
@@ -869,6 +919,11 @@ export default function App() {
             onAutoMargin={onAutoMargin}
             hasAuto={!!active?.keypoints}
             maxFeather={Math.max(10, Math.round(srcMax * 0.08))}
+            precision={precision}
+            onPrecision={setPrecision}
+            segState={active?.segState ?? 'idle'}
+            sceneSegReady={!!sceneSeg}
+            hasScene={!!sceneFace}
           />
         );
       case 'skin':
@@ -932,6 +987,7 @@ export default function App() {
               layerSize={layer ? { w: layer.width, h: layer.height } : null}
               warp={mesh}
               sceneOutline={showOutline && sceneFace ? sceneFace.oval : null}
+              overlay={hairOverlay}
               renderTick={renderTick}
               transform={doc.transform}
               adjustments={doc.adjustments}

@@ -128,6 +128,19 @@ export interface SourcePhoto {
   score: number | null;
   /** si encaja mejor volteada */
   mirror: boolean;
+  /** segmentación pelo/fondo alrededor de la cara (para un recorte preciso) */
+  seg: import('./utils/segmentation').SegMask | null;
+  segState: DetectState;
+}
+
+/** Opciones de precisión del recorte. */
+export interface PrecisionSettings {
+  /** quitar tu pelo de la frente y las sienes */
+  hair: boolean;
+  /** quitar el fondo que se cuela por los bordes */
+  background: boolean;
+  /** mantener el pelo de la escena por delante de tu cara */
+  sceneHair: boolean;
 }
 
 export type PanelTab = 'photos' | 'mask' | 'skin' | 'adjust' | 'brush';

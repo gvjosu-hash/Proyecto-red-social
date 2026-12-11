@@ -17,7 +17,7 @@ const MODEL_URLS = [
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
 ];
 
-async function firstReachable(urls: string[], probe: (u: string) => string): Promise<string> {
+export async function firstReachable(urls: string[], probe: (u: string) => string): Promise<string> {
   for (const u of urls) {
     try {
       const res = await fetch(probe(u), { method: 'HEAD' });
@@ -45,11 +45,29 @@ const FOREHEAD = 10;
 
 let landmarkerPromise: Promise<FaceLandmarker> | null = null;
 
-async function createLandmarker(): Promise<FaceLandmarker> {
-  const { FaceLandmarker, FilesetResolver } = await import('@mediapipe/tasks-vision');
+let filesetPromise: ReturnType<typeof loadFileset> | null = null;
+
+async function loadFileset() {
+  const { FilesetResolver } = await import('@mediapipe/tasks-vision');
   const wasmUrl = await firstReachable(WASM_URLS, (u) => `${u}/vision_wasm_internal.wasm`);
+  return FilesetResolver.forVisionTasks(wasmUrl);
+}
+
+/** Runtime WASM de MediaPipe, compartido por el detector y el segmentador. */
+export function getVisionFileset() {
+  if (!filesetPromise) {
+    filesetPromise = loadFileset().catch((e) => {
+      filesetPromise = null;
+      throw e;
+    });
+  }
+  return filesetPromise;
+}
+
+async function createLandmarker(): Promise<FaceLandmarker> {
+  const { FaceLandmarker } = await import('@mediapipe/tasks-vision');
   const modelUrl = await firstReachable(MODEL_URLS, (u) => u);
-  const fileset = await FilesetResolver.forVisionTasks(wasmUrl);
+  const fileset = await getVisionFileset();
   const make = (delegate: 'GPU' | 'CPU') =>
     FaceLandmarker.createFromOptions(fileset, {
       baseOptions: { modelAssetPath: modelUrl, delegate },

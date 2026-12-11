@@ -3,12 +3,12 @@
 Editor web 100 % en el navegador (sin backend) para insertar un rostro de una foto en otra,
 con recorte asistido por IA local y herramientas de igualación de color y tono de piel.
 
-**Stack:** React 19 + Vite + TypeScript + Tailwind CSS v4 · Canvas 2D · MediaPipe FaceLandmarker (WASM).
+**Stack:** React 19 + Vite + TypeScript + Tailwind CSS v4 · Canvas 2D · MediaPipe FaceLandmarker + ImageSegmenter (WASM).
 
 ## Uso
 
 ```bash
-npm install      # postinstall copia el WASM de MediaPipe y descarga el modelo a public/mediapipe
+npm install      # postinstall copia el WASM de MediaPipe y descarga los modelos (~20 MB) a public/mediapipe
 npm run dev      # http://localhost:5173
 npm run build    # typecheck + build de producción en dist/
 ```
@@ -27,6 +27,9 @@ el CDN de Google. Si el detector no se puede cargar, la app sigue funcionando co
    - **Fotos:** cambiar de foto (mantiene la alineación), "Elegir la foto que mejor encaja", tamaño, giro, espejo.
      *Adaptar a la forma de la escena*: activar/desactivar, intensidad del contorno y de los rasgos, ver el contorno de la escena.
    - **Recorte:** detección automática, margen, óvalo o lazo y difuminado del borde.
+     *Precisión (pelo y fondo)*: segmentación por IA (MediaPipe selfie multiclase) que quita tu pelo de la frente
+     y las sienes (conservando barba y bigote), elimina el fondo que se cuela por los bordes y mantiene el pelo / flequillo
+     de la escena por delante de tu cara.
    - **Piel:** igualación automática (Reinhard en CIE Lab) o con dos muestras de cuentagotas; intensidad.
    - **Ajustes:** exposición, brillo, contraste, temperatura, tinte, saturación, grano, modo de fusión y opacidad.
    - **Borrador:** borrar/restaurar bordes con tamaño, dureza y flujo.
@@ -68,6 +71,7 @@ src/
                               análisis de pose/luz y puntuación de coincidencia entre fotos
     imageLoader.ts            carga local vía object URL (sin CORS / canvas "tainted")
     warp.ts                   adaptación de forma: ~150 puntos faciales, Delaunay y warp afín por triángulo
+    segmentation.ts           pelo/fondo: máscara de recorte refinada y capa del flequillo de la escena
   hooks/useHistory.ts         pila de deshacer/rehacer
   hooks/useMediaQuery.ts      diseño móvil / escritorio
 public/manifest.webmanifest, sw.js, icons/   PWA instalable y sin conexión

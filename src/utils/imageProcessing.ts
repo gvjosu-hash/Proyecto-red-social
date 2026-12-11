@@ -1,6 +1,7 @@
 import type { Adjustments, LabStats, MaskSettings, Transform, Vec2 } from '../types';
 import { labStats, processFacePixels, rgb8ToLab, rgbaToLab, type LabTransfer } from './colorMath';
 import { DEG, bgToLayer, layerToBg, shapeBounds, traceShape } from './geometry';
+import type { PlacedMask } from './segmentation';
 
 /**
  * Capa del rostro ya recortada: píxeles en Lab + alfa difuminado.
@@ -91,6 +92,8 @@ export function buildFaceLayer(
   settings: MaskSettings,
   sourceId: string,
   maxDim = 1400,
+  /** máscara de precisión (pelo/fondo) en coordenadas de la foto origen */
+  refine?: PlacedMask | null,
 ): FaceLayer | null {
   const { shape, feather } = settings;
   const b = shapeBounds(shape);
@@ -127,6 +130,26 @@ export function buildFaceLayer(
   let mask: Float32Array = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) mask[i] = mdata[i * 4 + 3] / 255;
 
+  // Precisión: multiplicar por la máscara de segmentación (antes del difuminado,
+  // para que el borde con el pelo quede igual de suave que el resto)
+  if (refine) {
+    const rc = createCanvas(w, h);
+    const rctx = get2d(rc, true);
+    // fuera de la región analizada se conserva todo (blanco opaco);
+    // dentro, el alfa de la máscara
+    rctx.fillStyle = '#fff';
+    rctx.fillRect(0, 0, w, h);
+    const rx = Math.round((refine.x - x0) * k);
+    const ry = Math.round((refine.y - y0) * k);
+    const rw = Math.round(refine.w * k);
+    const rh = Math.round(refine.h * k);
+    rctx.clearRect(rx, ry, rw, rh);
+    rctx.imageSmoothingQuality = 'high';
+    rctx.drawImage(refine.canvas, rx, ry, rw, rh);
+    const rdata = rctx.getImageData(0, 0, w, h).data;
+    for (let i = 0; i < w * h; i++) mask[i] *= rdata[i * 4 + 3] / 255;
+  }
+
   // Difuminado hacia dentro: tras el blur el borde original queda en 0.5;
   // re-mapeamos [0.5, 1] -> [0, 1] para que no asome nada de fuera de la forma.
   const f = feather * k;
@@ -160,23 +183,19 @@ export function remapEraser(
   old: { canvas: HTMLCanvasElement; offsetX: number; offsetY: number; k: number },
   layer: FaceLayer,
 ): HTMLCanvasElement {
+  // fondo blanco = "no borrado"; se vacía la zona del borrador antiguo y se
+  // copia encima, conservando las transparencias parciales
   const er = createEraserCanvas(layer.width, layer.height);
   const ctx = get2d(er, true);
   const r = layer.k / old.k;
-  ctx.globalCompositeOperation = 'copy';
+  // coordenadas enteras: evita una línea semitransparente en el borde
+  const dx = Math.round((old.offsetX - layer.offsetX) * layer.k);
+  const dy = Math.round((old.offsetY - layer.offsetY) * layer.k);
+  const dw = Math.round(old.canvas.width * r);
+  const dh = Math.round(old.canvas.height * r);
+  ctx.clearRect(dx, dy, dw, dh);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(
-    old.canvas,
-    (old.offsetX - layer.offsetX) * layer.k,
-    (old.offsetY - layer.offsetY) * layer.k,
-    old.canvas.width * r,
-    old.canvas.height * r,
-  );
-  // lo que queda fuera del recorte antiguo es "no borrado"
-  ctx.globalCompositeOperation = 'destination-over';
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, layer.width, layer.height);
-  ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(old.canvas, dx, dy, dw, dh);
   return er;
 }
 
@@ -267,6 +286,8 @@ export function drawComposite(
   t: Transform,
   adj: Adjustments,
   showFace: boolean,
+  /** pelo de la escena que debe quedar por delante del rostro */
+  overlay?: PlacedMask | null,
 ): void {
   const { width, height } = ctx.canvas;
   ctx.save();
@@ -284,6 +305,12 @@ export function drawComposite(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(face, -face.width / 2, -face.height / 2);
+    if (overlay) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.drawImage(overlay.canvas, overlay.x, overlay.y, overlay.w, overlay.h);
+    }
   }
   ctx.restore();
 }
@@ -295,6 +322,7 @@ export async function exportComposite(
   adj: Adjustments,
   type: 'image/png' | 'image/jpeg',
   quality = 0.95,
+  overlay?: PlacedMask | null,
 ): Promise<Blob> {
   const c = createCanvas(bg.naturalWidth, bg.naturalHeight);
   const ctx = get2d(c);
@@ -302,7 +330,7 @@ export async function exportComposite(
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, c.width, c.height);
   }
-  drawComposite(ctx, bg, face, t, adj, true);
+  drawComposite(ctx, bg, face, t, adj, true, overlay);
   return new Promise((resolve, reject) =>
     c.toBlob((b) => (b ? resolve(b) : reject(new Error('No se pudo exportar la imagen'))), type, quality),
   );
