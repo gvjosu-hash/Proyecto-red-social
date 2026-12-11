@@ -1,30 +1,23 @@
-import clsx from "clsx";
-import type { ButtonHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
-type Variant = "primary" | "secondary" | "ghost" | "danger";
+interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: 'default' | 'primary' | 'ghost' | 'active';
+  icon?: ReactNode;
+}
 
-export function Button({
-  variant = "primary",
-  className,
-  loading,
-  children,
-  disabled,
-  ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; loading?: boolean }) {
+export function Button({ variant = 'default', icon, className = '', children, ...rest }: ButtonProps) {
+  const styles = {
+    default: 'bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border-white/10',
+    primary: 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400/30',
+    ghost: 'bg-transparent hover:bg-white/5 text-neutral-300 border-transparent',
+    active: 'bg-sky-600/20 text-sky-300 border-sky-500/50',
+  }[variant];
   return (
     <button
-      className={clsx(
-        "inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none",
-        variant === "primary" && "bg-pulso-500 text-white hover:bg-pulso-600 shadow-sm shadow-pulso-500/30",
-        variant === "secondary" && "bg-white text-ink ring-1 ring-gray-200 hover:bg-gray-50",
-        variant === "ghost" && "text-gray-700 hover:bg-gray-100",
-        variant === "danger" && "bg-red-50 text-red-700 hover:bg-red-100",
-        className,
-      )}
-      disabled={disabled || loading}
-      {...props}
+      className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${styles} ${className}`}
+      {...rest}
     >
-      {loading && <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />}
+      {icon}
       {children}
     </button>
   );

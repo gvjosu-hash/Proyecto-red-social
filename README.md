@@ -1,110 +1,61 @@
-# Pulso · Red social hiperlocal de acción
+# FaceBlend — editor de montaje facial con igualación de piel
 
-Pulso muestra **lo que pasa cerca para que puedas actuar**: alertas, pedidos de ayuda, recomendaciones, trueques y convocatorias, ordenados por **proximidad e intención**, no por engagement.
+Editor web 100 % en el navegador (sin backend) para insertar un rostro de una foto en otra,
+con recorte asistido por IA local y herramientas de igualación de color y tono de piel.
 
-| Principio | Cómo está implementado |
-|---|---|
-| Feed por proximidad + intención | RPC `nearby_posts` (PostGIS `ST_DWithin`) con radio de 1/3/5/10/15 km y puntaje por cercanía, frescura, validación, captura en vivo y urgencia por tipo |
-| Confirmo / Útil en vez de "Me gusta" | Tabla `confirmations`. Un trigger mantiene los contadores y la reputación (+1 / +2). No se puede validar lo propio |
-| Reputación por utilidad | `profiles.reputation`, que solo pueden modificar las funciones del sistema, con niveles (Nuevo → Referente) |
-| Prioridad a lo capturado en vivo | Cámara con MediaDevices API (foto y video de hasta 15 s); marca "En vivo" y +12 de puntaje. Desde la galería se puede publicar, pero sin la marca |
-| Nodos de interés, no seguir personas | 10 nodos sembrados; te unes y filtras el feed con "Solo mis nodos" |
-| Círculos efímeros | Chat privado por publicación (Supabase Realtime) que expira según la publicación o el evento. `purge_expired_circles()` los borra |
-| Privacidad de ubicación | La ubicación exacta del usuario está en `user_locations` (solo la ve el dueño). Otros vecinos solo ven el barrio y la ciudad |
+**Stack:** React 19 + Vite + TypeScript + Tailwind CSS v4 · Canvas 2D · MediaPipe FaceLandmarker (WASM).
 
-## Stack
-
-- **Next.js 15** (App Router) + TypeScript + Tailwind CSS
-- **Supabase**: Auth (email y Google), Postgres + PostGIS, Storage (bucket `media`), Realtime
-- **Leaflet** (react-leaflet) con tiles de CARTO/OSM: no necesita API key
-- **PWA**: `manifest.webmanifest`, service worker (`public/sw.js`) con página offline e íconos maskable
-- Listo para **Vercel**
-
-## Puesta en marcha
-
-### 1. Supabase en la nube
-
-1. Crea un proyecto en [supabase.com](https://supabase.com).
-2. En **SQL Editor**, ejecuta `supabase/migrations/0001_pulso_init.sql`. También puedes usar `npx supabase link --project-ref <ref> && npx supabase db push`.
-3. **Auth → URL Configuration**:
-   - Site URL: `https://tu-dominio.vercel.app`
-   - Redirect URLs: `https://tu-dominio.vercel.app/auth/callback` y `http://localhost:3000/auth/callback`
-4. **Auth → Providers → Google**: activa el proveedor y pega el Client ID y el Secret de Google Cloud. En Google Cloud, el redirect autorizado es `https://<ref>.supabase.co/auth/v1/callback`.
-5. Opcional: limpieza automática de círculos con `pg_cron`:
-   ```sql
-   select cron.schedule('purge-circles', '0 * * * *', 'select public.purge_expired_circles()');
-   ```
-
-### 2. Variables de entorno
+## Uso
 
 ```bash
-cp .env.example .env.local
-# NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, NEXT_PUBLIC_SITE_URL
+npm install      # postinstall copia el WASM de MediaPipe y descarga el modelo a public/mediapipe
+npm run dev      # http://localhost:5173
+npm run build    # typecheck + build de producción en dist/
 ```
 
-### 3. Desarrollo
+Si no hay red durante `npm install`, el modelo se descarga en tiempo de ejecución desde
+el CDN de Google. Si el detector no se puede cargar, la app sigue funcionando con el óvalo y el lazo manuales.
 
-```bash
-npm install
-npm run dev        # http://localhost:3000
-```
+## Flujo
 
-> La cámara y la geolocalización requieren **HTTPS** en el celular. En local funcionan en `localhost`. Para probar en el teléfono, usa `next dev --experimental-https` o un túnel.
+1. **Capas:** sube el *Fondo* (escena destino; define la resolución de exportación) y el *Rostro*.
+2. **Recorte (M):** se detecta el contorno facial automáticamente (478 puntos de MediaPipe).
+   Ajusta el margen, o usa **Óvalo** / **Lazo** (a mano alzada o punto a punto, vértices editables) y el **difuminado**.
+3. **Transformación (V):** arrastra, escala con las esquinas o la rueda, rota con el tirador,
+   **Espejo (H)**. *Auto-alinear* busca la cara del fondo más cercana y alinea por los ojos.
+4. **Igualación de piel:** cuentagotas en la piel del fondo (I) y del rostro (O) → transferencia de
+   Reinhard en CIE Lab con intensidad regulable; o *Igualar automáticamente* con las estadísticas de toda la zona.
+5. **Ajustes finos:** exposición, brillo, contraste, temperatura, tinte, saturación, grano (cantidad/tamaño),
+   modo de fusión (Normal, Luminosidad, Luz suave, Color, Superponer, Multiplicar) y opacidad.
+6. **Borrador suave (E):** tamaño/dureza/flujo, `Alt` restaura, `[` `]` cambian el tamaño.
+7. **Antes/Después:** mantén pulsado el botón o la tecla `\`. **Descargar** en PNG o JPG a resolución original.
 
-### Supabase local (opcional, con Docker)
+Deshacer/rehacer: `Ctrl+Z` / `Ctrl+Shift+Z` o `Ctrl+Y`. Zoom: `Ctrl+rueda`; desplazar: `Espacio+arrastrar`.
 
-```bash
-npx supabase start          # aplica la migración y supabase/seed.sql
-npx supabase status         # copia API URL y anon key a .env.local
-```
-
-El seed crea 3 vecinos demo (`lucia@pulso.test`, `mateo@pulso.test` y `carla@pulso.test`, contraseña `pulso123`) y 8 publicaciones alrededor del Obelisco (Buenos Aires). Para verlas en otra ciudad, cambia `v_lat` y `v_lng` en el seed.
-
-### Despliegue en Vercel
-
-Importa el repositorio, define las tres variables de entorno y despliega. No hace falta configurar nada más.
-
-## Estructura
+## Arquitectura
 
 ```
 src/
-  app/
-    login/                 Login / registro (email + Google)
-    auth/callback/         Intercambio de código OAuth / confirmación
-    (app)/                 Zona autenticada (AppProvider + navegación inferior)
-      feed/                Feed por radio, filtro por tipo, orden y nodos; aviso realtime
-      mapa/                Mapa con radio y marcadores por tipo
-      nueva/               Crear publicación: cámara en vivo, ubicación ajustable, nodo, caducidad
-      post/[id]/           Detalle, Confirmo/Útil, círculo, resolver/eliminar
-      circulos/            Mis círculos activos y disueltos
-      circulos/[id]/       Chat efímero en tiempo real
-      nodos/               Unirse a nodos de interés
-      perfil/              Mi perfil (editar, avatar, zona) · /perfil/[id] público
-    offline/               Fallback del service worker
-  components/              AppProvider (sesión, ubicación, radio), CameraCapture, MapView, PostCard…
-  hooks/useNearbyPosts.ts  Llamada a la RPC + suscripción realtime
-  lib/                     Clientes Supabase (browser/server/middleware), tipos, formato
-  middleware.ts            Refresca la sesión y protege las rutas
-supabase/
-  migrations/0001_pulso_init.sql   Esquema, RLS, triggers, RPCs, storage, realtime
-  seed.sql                         Datos demo
+  App.tsx                     estado, pipeline de render, historial, atajos
+  types.ts                    tipos compartidos
+  components/
+    CanvasEditor.tsx          composición fondo + rostro, tiradores, borrador, cuentagotas
+    SourceMaskEditor.tsx      edición de la máscara sobre la foto origen
+    Viewport.tsx              zoom / desplazamiento
+    Toolbar.tsx, TopBar.tsx   herramientas, deshacer, antes/después, exportar
+    ColorMatchPanel.tsx       igualación de piel
+    AdjustmentsPanel.tsx      ajustes, grano, fusión
+    MaskPanel.tsx, LayersPanel.tsx, BrushPanel.tsx, ui/*
+  utils/
+    colorMath.ts              sRGB ↔ lineal ↔ XYZ ↔ Lab, estadísticas, Reinhard, pipeline por píxel, grano
+    imageProcessing.ts        máscara + feather (box blur ×3), capa del rostro, borrador, composición, export
+    geometry.ts               transformaciones capa ↔ fondo
+    faceDetection.ts          MediaPipe (carga diferida, detección en región ampliada para caras pequeñas)
+    imageLoader.ts            carga local vía object URL (sin CORS / canvas "tainted")
+  hooks/useHistory.ts         pila de deshacer/rehacer
 ```
 
-## Modelo de datos (resumen)
-
-- `profiles`: nombre, avatar, bio, barrio, ciudad, reputación y radio preferido
-- `user_locations`: ubicación exacta (privada)
-- `posts`: tipo, título, cuerpo, media, `is_live_capture`, `geography(point)`, nodo, `event_at`, `expires_at`, estado y contadores
-- `confirmations`: (`post_id`, `user_id`, `kind`), donde `kind` es `confirmo` o `util`
-- `nodes` y `node_members`
-- `circles` (1 por post, con `expires_at`), `circle_members` y `messages`
-
-RPCs: `update_my_location`, `nearby_posts`, `create_post` (con caducidad por defecto según el tipo), `join_circle` y `purge_expired_circles`.
-
-Caducidad por defecto: alerta 24 h · ayuda 7 días · trueque 14 días · convocatoria 6 h después del evento · recomendación sin vencimiento.
-
-## Scripts
-
-- `npm run dev` / `build` / `start`
-- `npm run typecheck`
-- `node scripts/generate-icons.mjs` regenera los PNG de la PWA desde `public/icons/icon.svg` (requiere Playwright)
+**Pipeline:** la máscara se convierte una sola vez en una capa (`FaceLayer`: Lab precalculado + alfa difuminado).
+Cada cambio de slider recalcula solo el recorte (Lab → transferencia → ajustes en lineal/sRGB → grano) y la
+composición final y el borrador se hacen con operaciones de canvas aceleradas por GPU (`destination-in`,
+`globalCompositeOperation` para los modos de fusión).

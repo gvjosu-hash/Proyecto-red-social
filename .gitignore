@@ -1,8 +1,4 @@
 node_modules
-.next
-out
-.env
-.env*.local
+dist
 *.tsbuildinfo
-next-env.d.ts
-.vercel
+public/mediapipe
