@@ -21,9 +21,11 @@ el CDN de Google. Si el detector no se puede cargar, la app sigue funcionando co
 1. **Escena + tus fotos:** elige la foto destino y **una o varias fotos tuyas** (distintos ángulos y luces).
 2. **Automático:** cada foto se analiza (contorno facial, giro/inclinación de la cabeza y dirección de la luz).
    FaceBlend busca la cara de la escena (también en fotos de grupo), **elige la foto que mejor encaja**
-   (mostrando un % de coincidencia y volteándola si encaja mejor), la **alinea por los ojos** e **iguala el tono de piel**.
+   (mostrando un % de coincidencia y volteándola si encaja mejor), la **alinea por los ojos**, **adapta tu rostro a la forma
+   de la cara de la escena** (contorno, mandíbula, mejillas y, con menos intensidad, la posición de los rasgos) e **iguala el tono de piel**.
 3. **Ajuste fino** con pestañas:
    - **Fotos:** cambiar de foto (mantiene la alineación), "Elegir la foto que mejor encaja", tamaño, giro, espejo.
+     *Adaptar a la forma de la escena*: activar/desactivar, intensidad del contorno y de los rasgos, ver el contorno de la escena.
    - **Recorte:** detección automática, margen, óvalo o lazo y difuminado del borde.
    - **Piel:** igualación automática (Reinhard en CIE Lab) o con dos muestras de cuentagotas; intensidad.
    - **Ajustes:** exposición, brillo, contraste, temperatura, tinte, saturación, grano, modo de fusión y opacidad.
@@ -65,6 +67,7 @@ src/
     faceDetection.ts          MediaPipe (carga diferida, búsqueda por mosaico para caras pequeñas),
                               análisis de pose/luz y puntuación de coincidencia entre fotos
     imageLoader.ts            carga local vía object URL (sin CORS / canvas "tainted")
+    warp.ts                   adaptación de forma: ~150 puntos faciales, Delaunay y warp afín por triángulo
   hooks/useHistory.ts         pila de deshacer/rehacer
   hooks/useMediaQuery.ts      diseño móvil / escritorio
 public/manifest.webmanifest, sw.js, icons/   PWA instalable y sin conexión

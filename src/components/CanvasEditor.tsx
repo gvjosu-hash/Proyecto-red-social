@@ -3,6 +3,7 @@ import type { Adjustments, BrushSettings, Tool, Transform, Vec2 } from '../types
 import { drawComposite, get2d } from '../utils/imageProcessing';
 import { DEG, bgToLayer, dist, layerToBg } from '../utils/geometry';
 import { Viewport } from './Viewport';
+import type { WarpMesh } from '../utils/warp';
 
 interface CanvasEditorProps {
   bg: HTMLImageElement;
@@ -21,6 +22,12 @@ interface CanvasEditorProps {
   bgPoint: Vec2 | null;
   /** punto del rostro en coordenadas del recorte */
   facePoint: Vec2 | null;
+  /** tamaño del recorte sin deformar (el borrador y las muestras trabajan ahí) */
+  layerSize: { w: number; h: number } | null;
+  /** malla de adaptación de forma activa (el lienzo `face` ya viene deformado) */
+  warp: WarpMesh | null;
+  /** contorno de la cara de la escena, para mostrarlo como guía */
+  sceneOutline: Vec2[] | null;
   onTransform: (t: Transform) => void;
   onTransformEnd: () => void;
   /** coordenadas y radio en píxeles del recorte */
@@ -86,9 +93,13 @@ export function CanvasEditor(props: CanvasEditorProps) {
 
   const fw = face?.width ?? 0;
   const fh = face?.height ?? 0;
+  const lw = props.layerSize?.w ?? fw;
+  const lh = props.layerSize?.h ?? fh;
+  /** punto del fondo -> píxel del recorte sin deformar */
   const toCrop = (q: Vec2): Vec2 => {
-    const [lx, ly] = bgToLayer(t, q);
-    return [lx + fw / 2, ly + fh / 2];
+    const l = bgToLayer(t, q);
+    if (props.warp) return props.warp.inverse(l);
+    return [l[0] + lw / 2, l[1] + lh / 2];
   };
 
   const handles = (s: number) => {
@@ -288,7 +299,10 @@ export function CanvasEditor(props: CanvasEditorProps) {
         scaleRef.current = s;
         const sw = 1 / s; // 1 px de pantalla en coordenadas del fondo
         const h = face ? handles(s) : null;
-        const facePt = props.facePoint && face ? layerToBg(t, [props.facePoint[0] - fw / 2, props.facePoint[1] - fh / 2]) : null;
+        const facePt =
+          props.facePoint && face
+            ? layerToBg(t, props.warp ? props.warp.forward(props.facePoint) : [props.facePoint[0] - lw / 2, props.facePoint[1] - lh / 2])
+            : null;
         return (
           <>
             <canvas ref={canvasRef} width={W} height={H} className="absolute inset-0 h-full w-full" />
@@ -330,6 +344,16 @@ export function CanvasEditor(props: CanvasEditorProps) {
                     <line x1={t.x - 6 * sw} y1={t.y} x2={t.x + 6 * sw} y2={t.y} stroke="#38bdf8" strokeWidth={sw} />
                     <line x1={t.x} y1={t.y - 6 * sw} x2={t.x} y2={t.y + 6 * sw} stroke="#38bdf8" strokeWidth={sw} />
                   </g>
+                )}
+                {props.sceneOutline && tool === 'move' && !props.showOriginal && (
+                  <polygon
+                    points={props.sceneOutline.map((p) => p.join(',')).join(' ')}
+                    fill="none"
+                    stroke="#fbbf24"
+                    strokeOpacity={0.8}
+                    strokeWidth={1.5 * sw}
+                    strokeDasharray={`${3 * sw} ${3 * sw}`}
+                  />
                 )}
                 {props.bgPoint && (tool === 'pickBg' || tool === 'pickFace') && (
                   <SampleMarker p={props.bgPoint} r={props.sampleRadius} sw={sw} color="#f59e0b" label="F" />

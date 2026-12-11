@@ -13,7 +13,7 @@ import type {
   Transform,
   Vec2,
 } from './types';
-import { DEFAULT_ADJUSTMENTS, DEFAULT_MATCH } from './types';
+import { DEFAULT_ADJUSTMENTS, DEFAULT_MATCH, DEFAULT_WARP } from './types';
 import { CanvasEditor } from './components/CanvasEditor';
 import { SourceMaskEditor } from './components/SourceMaskEditor';
 import { Toolbar } from './components/Toolbar';
@@ -24,6 +24,8 @@ import { ColorMatchPanel } from './components/ColorMatchPanel';
 import { AdjustmentsPanel } from './components/AdjustmentsPanel';
 import { BrushPanel } from './components/BrushPanel';
 import { TabBar } from './components/PanelTabs';
+import { ShapePanel } from './components/ShapePanel';
+import { computeWarpMesh, renderWarp, type WarpMesh } from './utils/warp';
 import { useHistory, type HistoryEntry } from './hooks/useHistory';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { computeTransfer } from './utils/colorMath';
@@ -107,7 +109,7 @@ export default function App() {
   const [tool, setToolState] = useState<Tool>('move');
   const [tab, setTabState] = useState<PanelTab>('photos');
   const [sheetOpen, setSheetOpen] = useState(true);
-  const [doc, setDoc] = useState<EditDoc>({ transform: DEFAULT_TRANSFORM, adjustments: DEFAULT_ADJUSTMENTS, match: DEFAULT_MATCH });
+  const [doc, setDoc] = useState<EditDoc>({ transform: DEFAULT_TRANSFORM, adjustments: DEFAULT_ADJUSTMENTS, match: DEFAULT_MATCH, warp: DEFAULT_WARP });
   const [brush, setBrush] = useState<BrushSettings>({ size: 40, hardness: 30, flow: 60 });
   const [restoreMode, setRestoreMode] = useState(false);
   const [sampleRadius, setSampleRadius] = useState(8);
@@ -118,11 +120,17 @@ export default function App() {
   const [busy, setBusy] = useState<null | 'best' | 'align' | 'compose'>(null);
   const [exporting, setExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  /** cara detectada en la escena (para alinear y adaptar la forma) */
+  const [sceneFace, setSceneFace] = useState<FaceKeypoints | null>(null);
+  const [showOutline, setShowOutline] = useState(false);
+  const [detectingScene, setDetectingScene] = useState(false);
 
   const active = sources.find((s) => s.id === activeId) ?? null;
 
   const processedRef = useRef(createCanvas(1, 1));
   const finalRef = useRef(createCanvas(1, 1));
+  const warpedRef = useRef(createCanvas(1, 1));
+  const meshRef = useRef<WarpMesh | null>(null);
   const eraserRef = useRef<HTMLCanvasElement | null>(null);
   const erasersRef = useRef(new Map<string, EraserRecord>());
   const bgCtxRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -193,6 +201,7 @@ export default function App() {
       ctx.drawImage(img.image, 0, 0);
       bgCtxRef.current = ctx;
       setBg(img);
+      setSceneFace(null);
       if (tool === 'mask') setTool('move');
       needsPlacementRef.current = true;
       autoComposeRef.current = true;
@@ -399,6 +408,7 @@ export default function App() {
         notify('No encontré una cara en la escena. Coloca tu rostro a mano y pulsa "Alinear".');
         return false;
       }
+      setSceneFace(bgKp);
       const bgAnalysis = analyzeFace(b.image, bgKp);
       const scored = list.map((s) => (s.analysis ? { id: s.id, ...matchScore(s.analysis, bgAnalysis) } : { id: s.id, score: null, mirror: false }));
       if (!opts.onlyActive) setSources((cur) => cur.map((s) => ({ ...s, ...(scored.find((x) => x.id === s.id) ?? {}) })));
@@ -481,6 +491,18 @@ export default function App() {
     a.grain > 0 ? doc.transform.scale.toFixed(2) : 0
   }`;
 
+  // Malla de adaptación a la forma de la cara de la escena
+  const activeKp = active?.keypoints ?? null;
+  const w = doc.warp;
+  const mesh = useMemo(
+    () =>
+      layer && w.enabled && activeKp && sceneFace && layer.sourceId === activeId
+        ? computeWarpMesh(layer, activeKp, sceneFace, w, doc.transform.flipX)
+        : null,
+    [layer, activeKp, sceneFace, w, doc.transform.flipX, activeId],
+  );
+  meshRef.current = mesh;
+
   useEffect(() => {
     if (!layer) return;
     const id = requestAnimationFrame(() => {
@@ -488,10 +510,11 @@ export default function App() {
       const grainCell = Math.max(1, d.adjustments.grainSize / d.transform.scale);
       renderFace(layer, d.adjustments, transfer, grainCell, processedRef.current);
       if (eraserRef.current) applyEraser(processedRef.current, eraserRef.current, finalRef.current);
+      if (meshRef.current) renderWarp(finalRef.current, meshRef.current, warpedRef.current);
       setRenderTick((t) => t + 1);
     });
     return () => cancelAnimationFrame(id);
-  }, [layer, transfer, pixelKey]);
+  }, [layer, transfer, pixelKey, mesh]);
 
   // ----------------------------------------------------------- historial
   const snapshotEraser = (): ImageData | null => {
@@ -512,7 +535,32 @@ export default function App() {
   const refreshFace = () => {
     if (!eraserRef.current) return;
     applyEraser(processedRef.current, eraserRef.current, finalRef.current);
+    if (meshRef.current) renderWarp(finalRef.current, meshRef.current, warpedRef.current);
     setRenderTick((t) => t + 1);
+  };
+
+  /** Lienzo del rostro listo para componer (deformado si se adapta la forma). */
+  const faceCanvas = layer ? (mesh ? warpedRef.current : finalRef.current) : null;
+
+  const onDetectScene = async () => {
+    if (!bg) return;
+    setDetectingScene(true);
+    try {
+      const l = layerRef.current;
+      const t = docRef.current.transform;
+      const kp =
+        l && !needsPlacementRef.current
+          ? await detectFaceNear(bg.image, [t.x, t.y], Math.max(l.width, l.height) * t.scale)
+          : await detectSceneFace(bg.image);
+      if (kp) {
+        setSceneFace(kp);
+        notify('Cara de la escena detectada: tu rostro se adapta a su forma.');
+      } else notify('No encontré una cara en la escena.');
+    } catch {
+      notify('No se pudo cargar el detector facial.');
+    } finally {
+      setDetectingScene(false);
+    }
   };
 
   const restoreEntry = (e: HistoryEntry | null) => {
@@ -655,7 +703,7 @@ export default function App() {
     setExporting(true);
     try {
       const type = format === 'png' ? 'image/png' : 'image/jpeg';
-      const blob = await exportComposite(bg.image, layer ? finalRef.current : null, doc.transform, doc.adjustments, type, quality);
+      const blob = await exportComposite(bg.image, faceCanvas, doc.transform, doc.adjustments, type, quality);
       const name = `${bg.name.replace(/\.[^.]+$/, '')}-faceblend.${format}`;
       if (share) {
         try {
@@ -793,6 +841,19 @@ export default function App() {
             onCenter={() => bg && setTransform({ ...doc.transform, x: bg.image.naturalWidth / 2, y: bg.image.naturalHeight / 2 })}
             onAutoAlign={onAutoAlign}
             aligning={busy === 'align'}
+            shape={
+              <ShapePanel
+                warp={doc.warp}
+                onChange={(wp) => setDoc((d) => ({ ...d, warp: wp }))}
+                hasScene={!!sceneFace}
+                hasSource={!!activeKp}
+                onDetectScene={onDetectScene}
+                detecting={detectingScene}
+                showOutline={showOutline}
+                onShowOutline={setShowOutline}
+                disabled={!hasFace || !bg}
+              />
+            }
           />
         );
       case 'mask':
@@ -867,7 +928,10 @@ export default function App() {
             <CanvasEditor
               bg={bg!.image}
               bgKey={bg!.url}
-              face={layer ? finalRef.current : null}
+              face={faceCanvas}
+              layerSize={layer ? { w: layer.width, h: layer.height } : null}
+              warp={mesh}
+              sceneOutline={showOutline && sceneFace ? sceneFace.oval : null}
               renderTick={renderTick}
               transform={doc.transform}
               adjustments={doc.adjustments}

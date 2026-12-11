@@ -70,6 +70,8 @@ interface PhotosPanelProps {
   onCenter: () => void;
   onAutoAlign: () => void;
   aligning: boolean;
+  /** sección de adaptación de forma, entre la galería y la posición */
+  shape?: ReactNode;
 }
 
 export function PhotosPanel(p: PhotosPanelProps) {
@@ -152,6 +154,8 @@ export function PhotosPanel(p: PhotosPanelProps) {
             : 'Sube varias fotos tuyas (distintos ángulos y luces) para conseguir el montaje más natural.'}
         </p>
       </Section>
+
+      {p.shape}
 
       <Section title="Posición">
         <Button className="w-full" icon={p.aligning ? <Loader2 size={14} className="animate-spin" /> : <ScanEye size={14} />} disabled={p.transformDisabled || p.aligning} onClick={p.onAutoAlign}>

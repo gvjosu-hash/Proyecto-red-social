@@ -70,11 +70,21 @@ export interface BrushSettings {
   flow: number;
 }
 
+/** Adaptación de la forma de tu cara a la de la escena (deformación por malla). */
+export interface WarpSettings {
+  enabled: boolean;
+  /** 0..100: contorno (mandíbula, mejillas, frente) */
+  contour: number;
+  /** 0..100: rasgos (ojos, cejas, nariz, boca) */
+  features: number;
+}
+
 /** Estado editable que entra en el historial de deshacer. */
 export interface EditDoc {
   transform: Transform;
   adjustments: Adjustments;
   match: ColorMatch;
+  warp: WarpSettings;
 }
 
 /** Puntos clave del rostro en coordenadas de la imagen donde se detectaron. */
@@ -86,6 +96,8 @@ export interface FaceKeypoints {
   chin: Vec2;
   forehead: Vec2;
   oval: Vec2[];
+  /** los 478 puntos de MediaPipe Face Mesh (para adaptar la forma) */
+  points: Vec2[];
 }
 
 /** Pose e iluminación de una cara, para elegir la foto que mejor encaja. */
@@ -132,6 +144,8 @@ export const DEFAULT_ADJUSTMENTS: Adjustments = {
   opacity: 100,
   blendMode: 'source-over',
 };
+
+export const DEFAULT_WARP: WarpSettings = { enabled: true, contour: 100, features: 35 };
 
 export const DEFAULT_MATCH: ColorMatch = {
   enabled: true,

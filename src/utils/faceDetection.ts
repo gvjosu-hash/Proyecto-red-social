@@ -96,6 +96,7 @@ async function detectAll(image: Source): Promise<FaceKeypoints[]> {
       chin: P(CHIN),
       forehead: P(FOREHEAD),
       oval: FACE_OVAL.map(P),
+      points: pts.map((_, i) => P(i)),
     };
   });
 }
@@ -108,11 +109,12 @@ function mapKeypoints(k: FaceKeypoints, f: (p: Vec2) => Vec2): FaceKeypoints {
     chin: f(k.chin),
     forehead: f(k.forehead),
     oval: k.oval.map(f),
+    points: k.points.map(f),
   };
 }
 
 export const eyeDist = (k: FaceKeypoints) => Math.hypot(k.rightEye[0] - k.leftEye[0], k.rightEye[1] - k.leftEye[1]);
-const eyeMid = (k: FaceKeypoints): Vec2 => [(k.leftEye[0] + k.rightEye[0]) / 2, (k.leftEye[1] + k.rightEye[1]) / 2];
+const eyeMid = (k: Pick<FaceKeypoints, 'leftEye' | 'rightEye'>): Vec2 => [(k.leftEye[0] + k.rightEye[0]) / 2, (k.leftEye[1] + k.rightEye[1]) / 2];
 
 /** El rostro más grande de la imagen (foto origen). */
 export async function detectFace(image: HTMLImageElement): Promise<FaceKeypoints | null> {
@@ -189,7 +191,7 @@ export async function detectSceneFace(image: HTMLImageElement): Promise<FaceKeyp
 // ---------------------------------------------------------------------------
 
 /** Coordenadas en el "marco de la cara": origen entre los ojos, x a lo largo de los ojos, unidad = distancia entre ojos. */
-function faceFrame(k: FaceKeypoints) {
+export function faceFrame(k: Pick<FaceKeypoints, 'leftEye' | 'rightEye'>) {
   const mid = eyeMid(k);
   const ex = k.rightEye[0] - k.leftEye[0];
   const ey = k.rightEye[1] - k.leftEye[1];
