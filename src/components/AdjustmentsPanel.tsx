@@ -27,6 +27,15 @@ export function AdjustmentsPanel({ value: a, disabled, onChange }: AdjustmentsPa
   const set = <K extends keyof Adjustments>(k: K) => (v: Adjustments[K]) => onChange({ ...a, [k]: v });
   return (
     <>
+      <Section title="Integración con la escena">
+        <Slider label="Fundir bordes" unit="%" value={a.harmonize} min={0} max={100} defaultValue={DEFAULT_ADJUSTMENTS.harmonize} disabled={disabled} onChange={set('harmonize')} />
+        <Slider label="Suavizar detalle" unit="%" value={a.soften} min={0} max={100} defaultValue={0} disabled={disabled} onChange={set('soften')} />
+        <p className="text-xs leading-relaxed text-zinc-500">
+          <b className="font-medium text-zinc-400">Fundir bordes</b> adapta la luz y el color del contorno de tu cara a la escena y lo
+          desvanece hacia el centro, sin tocar tus rasgos. <b className="font-medium text-zinc-400">Suavizar detalle</b> iguala la nitidez si
+          la escena está algo borrosa.
+        </p>
+      </Section>
       <Section
         title="Luz y color"
         actions={
@@ -34,7 +43,7 @@ export function AdjustmentsPanel({ value: a, disabled, onChange }: AdjustmentsPa
             className="icon-btn"
             title="Restablecer ajustes"
             onClick={() =>
-              onChange({ ...DEFAULT_ADJUSTMENTS, grain: a.grain, grainSize: a.grainSize, opacity: a.opacity, blendMode: a.blendMode })
+              onChange({ ...DEFAULT_ADJUSTMENTS, grain: a.grain, grainSize: a.grainSize, opacity: a.opacity, blendMode: a.blendMode, harmonize: a.harmonize, soften: a.soften })
             }
           >
             <RotateCcw size={13} />

@@ -254,35 +254,35 @@ export function SourceMaskEditor({ src, srcKey, shape, feather, onChange }: Sour
                 </defs>
                 {!lasso && <rect x={0} y={0} width={W} height={H} fill="#000" opacity={0.55} mask="url(#outside)" />}
                 {!lasso && (
-                  <g fill="none" stroke="#38bdf8" strokeWidth={1.5 * sw}>
+                  <g fill="none" stroke="#a99cff" strokeWidth={1.5 * sw}>
                     {shapeEl}
                   </g>
                 )}
                 {!lasso && feather > 1 && (
-                  <g fill="none" stroke="#38bdf8" strokeOpacity={0.35} strokeWidth={feather} filter="url(#soft)">
+                  <g fill="none" stroke="#a99cff" strokeOpacity={0.35} strokeWidth={feather} filter="url(#soft)">
                     {shapeEl}
                   </g>
                 )}
                 {eh && view.kind === 'ellipse' && !lasso && (
                   <g>
-                    <line x1={eh.top[0]} y1={eh.top[1]} x2={eh.rot[0]} y2={eh.rot[1]} stroke="#38bdf8" strokeWidth={sw} />
-                    <circle cx={eh.rot[0]} cy={eh.rot[1]} r={6 * sw} fill="#0ea5e9" stroke="#fff" strokeWidth={sw} />
+                    <line x1={eh.top[0]} y1={eh.top[1]} x2={eh.rot[0]} y2={eh.rot[1]} stroke="#a99cff" strokeWidth={sw} />
+                    <circle cx={eh.rot[0]} cy={eh.rot[1]} r={6 * sw} fill="#8475f7" stroke="#fff" strokeWidth={sw} />
                     {[eh.rx, eh.ry].map((h, i) => (
-                      <rect key={i} x={h[0] - 5 * sw} y={h[1] - 5 * sw} width={10 * sw} height={10 * sw} rx={2 * sw} fill="#fff" stroke="#0ea5e9" strokeWidth={sw} />
+                      <rect key={i} x={h[0] - 5 * sw} y={h[1] - 5 * sw} width={10 * sw} height={10 * sw} rx={2 * sw} fill="#fff" stroke="#8475f7" strokeWidth={sw} />
                     ))}
-                    <circle cx={view.cx} cy={view.cy} r={3 * sw} fill="#38bdf8" />
+                    <circle cx={view.cx} cy={view.cy} r={3 * sw} fill="#a99cff" />
                   </g>
                 )}
                 {view.kind === 'polygon' && !lasso &&
                   view.points.map((p, i) => (
-                    <circle key={i} cx={p[0]} cy={p[1]} r={3.5 * sw} fill="#fff" stroke="#0ea5e9" strokeWidth={sw} />
+                    <circle key={i} cx={p[0]} cy={p[1]} r={3.5 * sw} fill="#fff" stroke="#8475f7" strokeWidth={sw} />
                   ))}
                 {lasso && (
                   <g>
                     <polyline
                       points={[...lasso, ...(hover && !dragRef.current ? [hover] : [])].map((p) => p.join(',')).join(' ')}
                       fill="rgba(56,189,248,0.12)"
-                      stroke="#38bdf8"
+                      stroke="#a99cff"
                       strokeWidth={1.5 * sw}
                       strokeDasharray={`${4 * sw} ${3 * sw}`}
                     />

@@ -10,9 +10,9 @@ interface SectionProps {
 /** Grupo de controles con título discreto (sin acordeones: interfaz más limpia). */
 export function Section({ title, icon, children, actions }: SectionProps) {
   return (
-    <section className="space-y-3 px-4 py-4 [&+&]:border-t [&+&]:border-white/[0.04]">
+    <section className="space-y-3.5 px-5 py-5 [&+&]:border-t [&+&]:border-white/[0.045]">
       <div className="flex items-center justify-between">
-        <h3 className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-zinc-500">
+        <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-zinc-400">
           {icon}
           {title}
         </h3>

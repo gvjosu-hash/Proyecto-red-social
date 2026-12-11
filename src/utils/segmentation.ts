@@ -10,6 +10,7 @@
 import type { ImageSegmenter } from '@mediapipe/tasks-vision';
 import type { FaceKeypoints, Vec2 } from '../types';
 import { faceFrame, firstReachable, getVisionFileset } from './faceDetection';
+import { gaussianishBlur } from './imageProcessing';
 
 const MODEL_URLS = [
   `${import.meta.env.BASE_URL}mediapipe/selfie_multiclass_256x256.tflite`,
@@ -148,20 +149,78 @@ function hairZone(kp: FaceKeypoints, lowerStart: number, lowerEnd: number) {
  * Máscara "qué conservar" de TU foto: quita pelo en la zona alta de la cara y
  * el fondo. Se multiplica por la máscara del recorte.
  */
-export function buildKeepMask(seg: SegMask, kp: FaceKeypoints, opts: { hair: boolean; background: boolean }): PlacedMask {
+// Mejillas y tabique: referencia de luminosidad de la piel (sin pelo casi nunca)
+const SKIN_REF = [50, 280, 101, 330, 118, 347, 6, 197, 205, 425];
+
+/**
+ * Mechones finos (rizos sueltos, flequillo ralo) que el modelo suele dar por
+ * piel: en la frente, mucho más oscuros que la piel de las mejillas y pegados
+ * a la masa de pelo. Devuelve 0..1 por celda de la máscara.
+ */
+function strandMap(seg: SegMask, kp: FaceKeypoints, image: CanvasImageSource): Float32Array | null {
+  const { mw, mh } = seg;
+  const c = document.createElement('canvas');
+  c.width = mw;
+  c.height = mh;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(image, seg.x, seg.y, seg.w, seg.h, 0, 0, mw, mh);
+  const px = ctx.getImageData(0, 0, mw, mh).data;
+  const lum = new Float32Array(mw * mh);
+  for (let i = 0; i < lum.length; i++) lum[i] = 0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2];
+  const refs: number[] = [];
+  for (const id of SKIN_REF) {
+    const p = kp.points[id];
+    if (!p) continue;
+    const u = Math.round(((p[0] - seg.x) / seg.w) * mw);
+    const v = Math.round(((p[1] - seg.y) / seg.h) * mh);
+    let s = 0;
+    let n = 0;
+    for (let dv = -2; dv <= 2; dv++)
+      for (let du = -2; du <= 2; du++) {
+        const uu = u + du;
+        const vv = v + dv;
+        if (uu < 0 || vv < 0 || uu >= mw || vv >= mh) continue;
+        s += lum[vv * mw + uu];
+        n++;
+      }
+    if (n) refs.push(s / n);
+  }
+  if (refs.length < 3) return null;
+  refs.sort((a, b) => a - b);
+  const skin = refs[refs.length >> 1];
+  if (skin < 40) return null; // piel muy oscura o contraluz: el contraste no es fiable
+  // "cerca del pelo": mapa de pelo dilatado/desenfocado
+  const near = gaussianishBlur(seg.hair, mw, mh, Math.max(2, Math.round(Math.max(mw, mh) * 0.025)));
+  const out = new Float32Array(mw * mh);
+  for (let i = 0; i < out.length; i++) {
+    const dark = ss(0.22, 0.42, (skin - lum[i]) / skin);
+    out[i] = dark * ss(0.08, 0.3, near[i]);
+  }
+  return out;
+}
+
+export function buildKeepMask(
+  seg: SegMask,
+  kp: FaceKeypoints,
+  opts: { hair: boolean; background: boolean },
+  /** foto original: permite quitar también mechones finos oscuros */
+  image?: CanvasImageSource | null,
+): PlacedMask {
   const c = document.createElement('canvas');
   c.width = seg.mw;
   c.height = seg.mh;
   const ctx = c.getContext('2d')!;
   const img = ctx.createImageData(seg.mw, seg.mh);
   const zone = hairZone(kp, 0.15, 0.55);
+  const strands = opts.hair && image ? strandMap(seg, kp, image) : null;
   for (let v = 0; v < seg.mh; v++) {
     for (let u = 0; u < seg.mw; u++) {
       const i = v * seg.mw + u;
       let keep = 1;
       if (opts.hair) {
         const hz = zone([seg.x + ((u + 0.5) / seg.mw) * seg.w, seg.y + ((v + 0.5) / seg.mh) * seg.h]);
-        if (hz > 0) keep *= 1 - hz * ss(0.3, 0.7, seg.hair[i]);
+        if (hz > 0) keep *= 1 - hz * Math.max(ss(0.3, 0.7, seg.hair[i]), strands ? strands[i] : 0);
       }
       if (opts.background) keep *= 1 - ss(0.35, 0.8, seg.background[i]);
       const o = i * 4;

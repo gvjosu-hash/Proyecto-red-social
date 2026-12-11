@@ -31,7 +31,9 @@ el CDN de Google. Si el detector no se puede cargar, la app sigue funcionando co
      y las sienes (conservando barba y bigote), elimina el fondo que se cuela por los bordes y mantiene el pelo / flequillo
      de la escena por delante de tu cara.
    - **Piel:** igualación automática (Reinhard en CIE Lab) o con dos muestras de cuentagotas; intensidad.
-   - **Ajustes:** exposición, brillo, contraste, temperatura, tinte, saturación, grano, modo de fusión y opacidad.
+   - **Ajustes:** *Integración con la escena* (**Fundir bordes**: corrección tipo Poisson que adapta la luz y el color del
+     contorno a la escena y la desvanece hacia el centro; **Suavizar detalle** para igualar la nitidez), exposición, brillo,
+     contraste, temperatura, tinte, saturación, grano, modo de fusión y opacidad.
    - **Borrador:** borrar/restaurar bordes con tamaño, dureza y flujo.
 4. **Comparar** (mantener pulsado) y **Guardar** en JPG/PNG a resolución original, o **Compartir** (Android).
 
@@ -72,6 +74,7 @@ src/
     imageLoader.ts            carga local vía object URL (sin CORS / canvas "tainted")
     warp.ts                   adaptación de forma: ~150 puntos faciales, Delaunay y warp afín por triángulo
     segmentation.ts           pelo/fondo: máscara de recorte refinada y capa del flequillo de la escena
+    blend.ts                  integración suave: campo de corrección de baja frecuencia desde el borde (≈ clonación de Poisson)
   hooks/useHistory.ts         pila de deshacer/rehacer
   hooks/useMediaQuery.ts      diseño móvil / escritorio
 public/manifest.webmanifest, sw.js, icons/   PWA instalable y sin conexión

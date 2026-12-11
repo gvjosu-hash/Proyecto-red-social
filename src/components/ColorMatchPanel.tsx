@@ -83,7 +83,7 @@ export function ColorMatchPanel(p: ColorMatchPanelProps) {
       </Section>
       <Section title="Con muestras (más preciso)">
         <div className="flex items-center gap-2">
-          <Swatch label="Rostro" color={labToCss(m.mode === 'patch' ? m.source : null)} active={p.tool === 'pickFace'} disabled={!p.hasFace} onClick={() => p.onTool('pickFace')} dot="text-violet-400" />
+          <Swatch label="Rostro" color={labToCss(m.mode === 'patch' ? m.source : null)} active={p.tool === 'pickFace'} disabled={!p.hasFace} onClick={() => p.onTool('pickFace')} dot="text-pink-400" />
           <ArrowLeft size={14} className="hidden shrink-0 text-zinc-600 sm:block" />
           <Swatch label="Escena" color={labToCss(m.mode === 'patch' ? m.target : null)} active={p.tool === 'pickBg'} disabled={!p.hasBg} onClick={() => p.onTool('pickBg')} dot="text-amber-400" />
         </div>

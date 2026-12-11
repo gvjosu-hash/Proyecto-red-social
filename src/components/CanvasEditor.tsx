@@ -325,12 +325,12 @@ export function CanvasEditor(props: CanvasEditorProps) {
                     <polygon
                       points={h.corners.map((c) => c.join(',')).join(' ')}
                       fill="none"
-                      stroke="#38bdf8"
+                      stroke="#a99cff"
                       strokeWidth={sw}
                       strokeDasharray={`${4 * sw} ${3 * sw}`}
                     />
-                    <line x1={h.top[0]} y1={h.top[1]} x2={h.rot[0]} y2={h.rot[1]} stroke="#38bdf8" strokeWidth={sw} />
-                    <circle cx={h.rot[0]} cy={h.rot[1]} r={6 * sw} fill="#0ea5e9" stroke="#fff" strokeWidth={sw} />
+                    <line x1={h.top[0]} y1={h.top[1]} x2={h.rot[0]} y2={h.rot[1]} stroke="#a99cff" strokeWidth={sw} />
+                    <circle cx={h.rot[0]} cy={h.rot[1]} r={6 * sw} fill="#8475f7" stroke="#fff" strokeWidth={sw} />
                     {h.corners.map((c, i) => (
                       <rect
                         key={i}
@@ -340,12 +340,12 @@ export function CanvasEditor(props: CanvasEditorProps) {
                         height={10 * sw}
                         rx={2 * sw}
                         fill="#fff"
-                        stroke="#0ea5e9"
+                        stroke="#8475f7"
                         strokeWidth={sw}
                       />
                     ))}
-                    <line x1={t.x - 6 * sw} y1={t.y} x2={t.x + 6 * sw} y2={t.y} stroke="#38bdf8" strokeWidth={sw} />
-                    <line x1={t.x} y1={t.y - 6 * sw} x2={t.x} y2={t.y + 6 * sw} stroke="#38bdf8" strokeWidth={sw} />
+                    <line x1={t.x - 6 * sw} y1={t.y} x2={t.x + 6 * sw} y2={t.y} stroke="#a99cff" strokeWidth={sw} />
+                    <line x1={t.x} y1={t.y - 6 * sw} x2={t.x} y2={t.y + 6 * sw} stroke="#a99cff" strokeWidth={sw} />
                   </g>
                 )}
                 {props.sceneOutline && tool === 'move' && !props.showOriginal && (
@@ -362,7 +362,7 @@ export function CanvasEditor(props: CanvasEditorProps) {
                   <SampleMarker p={props.bgPoint} r={props.sampleRadius} sw={sw} color="#f59e0b" label="F" />
                 )}
                 {facePt && (tool === 'pickBg' || tool === 'pickFace') && (
-                  <SampleMarker p={facePt} r={props.sampleRadius} sw={sw} color="#a78bfa" label="R" />
+                  <SampleMarker p={facePt} r={props.sampleRadius} sw={sw} color="#f472b6" label="R" />
                 )}
                 {hover && tool === 'eraser' && (
                   <>
@@ -386,7 +386,7 @@ export function CanvasEditor(props: CanvasEditorProps) {
                     cy={hover[1]}
                     r={props.sampleRadius}
                     fill="none"
-                    stroke={tool === 'pickBg' ? '#f59e0b' : '#a78bfa'}
+                    stroke={tool === 'pickBg' ? '#f59e0b' : '#f472b6'}
                     strokeWidth={1.5 * sw}
                   />
                 )}

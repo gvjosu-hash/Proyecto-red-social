@@ -22,15 +22,15 @@ interface TabBarProps {
 export function TabBar({ tab, open = true, onTab, disabled = {}, variant }: TabBarProps) {
   if (variant === 'top') {
     return (
-      <div className="flex gap-1 border-b border-white/[0.05] p-2">
+      <div className="m-3 mb-1 flex gap-0.5 rounded-2xl bg-black/25 p-1 ring-1 ring-inset ring-white/[0.05]">
         {TABS.map((t) => (
           <button
             key={t.id}
             disabled={disabled[t.id]}
             onClick={() => onTab(t.id)}
             title={t.label}
-            className={`flex flex-1 flex-col items-center gap-1 rounded-lg py-2 text-[10px] font-medium transition-colors disabled:opacity-30 ${
-              tab === t.id ? 'bg-white/[0.07] text-white' : 'text-zinc-500 hover:text-zinc-200'
+            className={`flex flex-1 flex-col items-center gap-1 rounded-xl py-2 text-[10px] font-medium transition-all disabled:opacity-30 ${
+              tab === t.id ? 'bg-white/[0.08] text-white shadow-sm ring-1 ring-inset ring-white/[0.06] [&>svg]:text-sky-300' : 'text-zinc-500 hover:text-zinc-200'
             }`}
           >
             {t.icon}
@@ -41,7 +41,7 @@ export function TabBar({ tab, open = true, onTab, disabled = {}, variant }: TabB
     );
   }
   return (
-    <nav className="flex shrink-0 border-t border-white/[0.06] bg-zinc-950 px-1 pb-[env(safe-area-inset-bottom)]">
+    <nav className="flex shrink-0 border-t border-white/[0.05] bg-zinc-950/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur">
       {TABS.map((t) => {
         const active = open && tab === t.id;
         return (
@@ -53,7 +53,7 @@ export function TabBar({ tab, open = true, onTab, disabled = {}, variant }: TabB
               active ? 'text-sky-300' : tab === t.id ? 'text-zinc-200' : 'text-zinc-500'
             }`}
           >
-            <span className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors ${active ? 'bg-sky-400/15' : ''}`}>{t.icon}</span>
+            <span className={`flex h-8 w-14 items-center justify-center rounded-full transition-all ${active ? 'bg-gradient-to-br from-sky-500/30 to-glow/20 ring-1 ring-inset ring-sky-400/25' : ''}`}>{t.icon}</span>
             {t.label}
           </button>
         );

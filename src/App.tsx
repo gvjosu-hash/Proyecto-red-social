@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ImagePlus, Images, Loader2 } from 'lucide-react';
+import { ImagePlus, Images, Loader2, Sparkles } from 'lucide-react';
 import type {
   BrushSettings,
   ColorMatch,
@@ -27,6 +27,7 @@ import { BrushPanel } from './components/BrushPanel';
 import { TabBar } from './components/PanelTabs';
 import { ShapePanel } from './components/ShapePanel';
 import { computeWarpMesh, renderWarp, type WarpMesh } from './utils/warp';
+import { applyBlend, computeBlendField, type BlendField } from './utils/blend';
 import { buildKeepMask, buildSceneHairOverlay, headRegion, segmentRegion, type SegMask } from './utils/segmentation';
 import { useHistory, type HistoryEntry } from './hooks/useHistory';
 import { useMediaQuery } from './hooks/useMediaQuery';
@@ -118,6 +119,9 @@ export default function App() {
   const [showOriginal, setShowOriginal] = useState(false);
   const [layer, setLayer] = useState<FaceLayer | null>(null);
   const [renderTick, setRenderTick] = useState(0);
+  /** cambia cada vez que el lienzo base del rostro (color + borrador + forma) se redibuja */
+  const [baseTick, setBaseTick] = useState(0);
+  const [fieldTick, setFieldTick] = useState(0);
   const [autoMargin, setAutoMargin] = useState(-4);
   const [busy, setBusy] = useState<null | 'best' | 'align' | 'compose'>(null);
   const [exporting, setExporting] = useState(false);
@@ -134,6 +138,9 @@ export default function App() {
   const processedRef = useRef(createCanvas(1, 1));
   const finalRef = useRef(createCanvas(1, 1));
   const warpedRef = useRef(createCanvas(1, 1));
+  const blendedRef = useRef(createCanvas(1, 1));
+  const blendScratchRef = useRef(createCanvas(1, 1));
+  const fieldRef = useRef<BlendField | null>(null);
   const meshRef = useRef<WarpMesh | null>(null);
   const eraserRef = useRef<HTMLCanvasElement | null>(null);
   const erasersRef = useRef(new Map<string, EraserRecord>());
@@ -311,13 +318,14 @@ export default function App() {
   // ------------------------------------------------- precisión del recorte
   const activeSeg = active?.seg ?? null;
   const activeKpForSeg = active?.keypoints ?? null;
+  const activeImage = active?.image ?? null;
   /** máscara "qué conservar" de tu foto (sin el pelo de la frente ni el fondo) */
   const keepMask = useMemo(
     () =>
       activeSeg && activeKpForSeg && (precision.hair || precision.background)
-        ? buildKeepMask(activeSeg, activeKpForSeg, { hair: precision.hair, background: precision.background })
+        ? buildKeepMask(activeSeg, activeKpForSeg, { hair: precision.hair, background: precision.background }, activeImage)
         : null,
-    [activeSeg, activeKpForSeg, precision.hair, precision.background],
+    [activeSeg, activeKpForSeg, precision.hair, precision.background, activeImage],
   );
 
   // Segmentar la cara de la escena para respetar su pelo
@@ -561,7 +569,7 @@ export default function App() {
       renderFace(layer, d.adjustments, transfer, grainCell, processedRef.current);
       if (eraserRef.current) applyEraser(processedRef.current, eraserRef.current, finalRef.current);
       if (meshRef.current) renderWarp(finalRef.current, meshRef.current, warpedRef.current);
-      setRenderTick((t) => t + 1);
+      setBaseTick((t) => t + 1);
     });
     return () => cancelAnimationFrame(id);
   }, [layer, transfer, pixelKey, mesh]);
@@ -586,11 +594,38 @@ export default function App() {
     if (!eraserRef.current) return;
     applyEraser(processedRef.current, eraserRef.current, finalRef.current);
     if (meshRef.current) renderWarp(finalRef.current, meshRef.current, warpedRef.current);
-    setRenderTick((t) => t + 1);
+    setBaseTick((t) => t + 1);
   };
 
-  /** Lienzo del rostro listo para componer (deformado si se adapta la forma). */
-  const faceCanvas = layer ? (mesh ? warpedRef.current : finalRef.current) : null;
+  // ------------------------------------------- integración suave con la escena
+  const baseCanvas = layer ? (mesh ? warpedRef.current : finalRef.current) : null;
+  const { harmonize, soften } = doc.adjustments;
+  const blending = harmonize > 0 || soften > 0;
+  // El campo de corrección depende de dónde está colocado el rostro: se
+  // recalcula al soltar (no en cada fotograma del arrastre).
+  useEffect(() => {
+    if (!baseCanvas || !bg || harmonize <= 0) return;
+    const id = window.setTimeout(() => {
+      fieldRef.current = computeBlendField(baseCanvas, bg.image, docRef.current.transform, hairOverlay);
+      setFieldTick((t) => t + 1);
+    }, 90);
+    return () => clearTimeout(id);
+  }, [baseCanvas, bg, baseTick, doc.transform, hairOverlay, harmonize > 0]);
+
+  const softenKey = soften > 0 ? (soften / doc.transform.scale).toFixed(2) : '0';
+  useEffect(() => {
+    if (!baseCanvas) return;
+    if (blending) {
+      const s = docRef.current.adjustments;
+      // hasta ~1.5 px de la escena, convertido a px del rostro
+      const blurPx = ((s.soften / 100) * 1.5) / docRef.current.transform.scale;
+      applyBlend(baseCanvas, fieldRef.current, s.harmonize / 100, blurPx, blendedRef.current, blendScratchRef.current);
+    }
+    setRenderTick((t) => t + 1);
+  }, [baseCanvas, baseTick, fieldTick, harmonize, softenKey, blending]);
+
+  /** Lienzo del rostro listo para componer (deformado e integrado con la escena). */
+  const faceCanvas = baseCanvas ? (blending ? blendedRef.current : baseCanvas) : null;
 
   const onDetectScene = async () => {
     if (!bg) return;
@@ -1007,60 +1042,64 @@ export default function App() {
             />
           )}
           {editingMask && (
-            <div className="absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full bg-zinc-900/85 py-1 pl-3 pr-1 text-xs text-zinc-300 shadow-lg ring-1 ring-white/10 backdrop-blur">
+            <div className="glass absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full py-1 pl-4 pr-1 text-xs text-zinc-300">
               Recortando tu foto
-              <button className="rounded-full bg-sky-500 px-3 py-1 font-medium text-white" onClick={() => setTool('move')}>
+              <button className="btn-brand rounded-full px-3.5 py-1.5 font-medium text-white" onClick={() => setTool('move')}>
                 Listo
               </button>
             </div>
           )}
           {(tool === 'pickBg' || tool === 'pickFace') && !editingMask && (
-            <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 whitespace-nowrap rounded-full bg-zinc-900/85 px-3 py-1.5 text-xs text-zinc-200 shadow-lg ring-1 ring-white/10 backdrop-blur">
+            <div className="glass pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 whitespace-nowrap rounded-full px-4 py-2 text-xs text-zinc-200">
               {tool === 'pickBg' ? 'Toca la piel de la escena' : 'Toca la piel de tu rostro'}
             </div>
           )}
           {busy === 'compose' && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-zinc-950/40">
-              <div className="flex items-center gap-2 rounded-full bg-zinc-900/90 px-4 py-2 text-sm text-zinc-100 shadow-xl ring-1 ring-white/10">
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-zinc-950/40 backdrop-blur-[2px]">
+              <div className="glass flex items-center gap-2.5 rounded-full px-5 py-2.5 text-sm text-zinc-100">
                 <Loader2 size={16} className="animate-spin text-sky-400" />
                 Colocando tu rostro…
               </div>
             </div>
           )}
           {toast && (
-            <div className="pointer-events-none absolute bottom-16 left-1/2 w-max max-w-[90%] -translate-x-1/2 rounded-xl bg-zinc-800/95 px-4 py-2.5 text-center text-xs text-zinc-100 shadow-xl ring-1 ring-white/10 md:bottom-14">
+            <div className="glass pointer-events-none absolute bottom-20 left-1/2 flex w-max max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2.5 text-center text-xs text-zinc-100 md:bottom-14">
+              <Sparkles size={14} className="shrink-0 text-sky-300" />
               {toast}
             </div>
           )}
         </main>
         {!isMobile && !showEmpty && (
-          <aside className="flex w-80 shrink-0 flex-col border-l border-white/[0.05] bg-zinc-900/60">
+          <aside className="flex w-[340px] shrink-0 flex-col border-l border-white/[0.05] bg-zinc-900/70">
             <TabBar variant="top" tab={tab} onTab={selectTab} disabled={tabDisabled} />
             <div className="min-h-0 flex-1 overflow-y-auto">{panel}</div>
           </aside>
         )}
       </div>
       {isMobile && !showEmpty && (
-        <div className="shrink-0 bg-zinc-900">
+        <div className="relative z-10 shrink-0">
           {sheetOpen && (
-            <div className="relative max-h-[42dvh] overflow-y-auto overscroll-contain border-t border-white/[0.06]">
+            <div className="relative -mt-4 max-h-[44dvh] overflow-y-auto overscroll-contain rounded-t-3xl bg-zinc-900 shadow-[0_-12px_40px_-12px_rgb(0_0_0/0.7)] ring-1 ring-white/[0.06]">
               <button
-                className="sticky top-0 z-10 flex w-full justify-center bg-zinc-900/95 py-1.5 text-zinc-500 backdrop-blur"
+                className="sticky top-0 z-10 flex w-full justify-center bg-zinc-900/95 pb-1 pt-2.5 backdrop-blur"
                 onClick={() => setSheetOpen(false)}
                 aria-label="Ocultar panel"
               >
-                <ChevronDown size={18} />
+                <span className="h-1 w-10 rounded-full bg-white/20" />
               </button>
-              <div className="-mt-2">{panel}</div>
+              <div className="-mt-1 pb-2">{panel}</div>
             </div>
           )}
           <TabBar variant="bottom" tab={tab} open={sheetOpen} onTab={selectTab} disabled={tabDisabled} />
         </div>
       )}
       {!isMobile && !showEmpty && (
-        <footer className="flex h-7 shrink-0 items-center justify-between border-t border-white/[0.05] bg-zinc-950 px-4 text-[11px] text-zinc-500">
+        <footer className="flex h-8 shrink-0 items-center justify-between border-t border-white/[0.05] bg-zinc-950 px-4 text-[11px] text-zinc-500">
           <span className="truncate">{hint[tool]}</span>
-          <span>Tus fotos nunca salen del navegador</span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" />
+            Tus fotos nunca salen del navegador
+          </span>
         </footer>
       )}
     </div>
@@ -1078,13 +1117,19 @@ function EmptyState({
   onBgFile: (f: File) => void;
   onAddFiles: (f: File[]) => void;
 }) {
-  const card = 'group flex cursor-pointer items-center gap-4 rounded-2xl bg-white/[0.04] p-4 text-left ring-1 ring-white/[0.06] transition hover:bg-white/[0.07] hover:ring-sky-400/40';
+  const card =
+    'group flex cursor-pointer items-center gap-4 rounded-2xl bg-white/[0.035] p-4 text-left ring-1 ring-inset ring-white/[0.07] transition-all hover:-translate-y-0.5 hover:bg-white/[0.06] hover:ring-sky-400/40 hover:shadow-[0_12px_30px_-12px_rgb(132_117_247/0.45)]';
   return (
-    <div className="flex h-full items-center justify-center overflow-y-auto p-5">
-      <div className="w-full max-w-md space-y-6">
-        <div className="space-y-2 text-center">
-          <h1 className="text-2xl font-semibold tracking-tight text-white">Pon tu cara en cualquier foto</h1>
-          <p className="text-sm text-zinc-400">Elige la escena y tus fotos: FaceBlend recorta, alinea e iguala el tono de piel por ti.</p>
+    <div className="hero-glow flex h-full items-center justify-center overflow-y-auto p-5">
+      <div className="w-full max-w-md space-y-8">
+        <div className="space-y-3 text-center">
+          <img src="/favicon.svg" alt="" className="mx-auto h-16 w-16 rounded-[20px] shadow-[0_12px_40px_-8px_rgb(132_117_247/0.6)] ring-1 ring-white/10" />
+          <h1 className="text-[28px] font-semibold leading-tight tracking-tight text-white sm:text-3xl">
+            Pon tu cara en <span className="text-brand">cualquier foto</span>
+          </h1>
+          <p className="mx-auto max-w-sm text-sm leading-relaxed text-zinc-400">
+            Elige la escena y tus fotos: FaceBlend recorta, alinea, adapta la forma e iguala el tono de piel por ti.
+          </p>
         </div>
         <div className="space-y-3">
           <ImagePicker onFiles={(f) => onBgFile(f[0])} className={card}>
@@ -1104,7 +1149,10 @@ function EmptyState({
             </div>
           </ImagePicker>
         </div>
-        <p className="text-center text-xs text-zinc-600">Todo se procesa en tu dispositivo. Nada se sube a internet.</p>
+        <p className="flex items-center justify-center gap-1.5 text-center text-xs text-zinc-500">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" />
+          Todo se procesa en tu dispositivo. Nada se sube a internet.
+        </p>
       </div>
     </div>
   );
@@ -1112,7 +1160,7 @@ function EmptyState({
 
 function Step({ n, done, thumb, icon }: { n: number; done: boolean; thumb?: string; icon: React.ReactNode }) {
   return (
-    <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-zinc-800 text-zinc-400 group-hover:text-sky-300">
+    <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-sky-500/20 to-glow/10 text-sky-300 ring-1 ring-inset ring-white/[0.08] transition-colors group-hover:text-white">
       {thumb ? <img src={thumb} alt="" className="h-full w-full object-cover" /> : icon}
       <span className={`absolute left-1 top-1 flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${done ? 'bg-emerald-500 text-white' : 'bg-zinc-950/80 text-zinc-300'}`}>
         {done ? '✓' : n}

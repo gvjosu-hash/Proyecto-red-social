@@ -13,7 +13,7 @@ const TOOLS: { id: Tool; label: string; key: string; icon: ReactNode; needsFace?
   { id: 'move', label: 'Mover, escalar y girar', key: 'V', icon: <Move size={18} /> },
   { id: 'mask', label: 'Recorte del rostro', key: 'M', icon: <ScanFace size={18} /> },
   { id: 'eraser', label: 'Borrador suave', key: 'E', icon: <Eraser size={18} />, needsFace: true },
-  { id: 'pickFace', label: 'Muestra de piel del rostro', key: 'O', icon: <Pipette size={18} className="text-violet-300" />, needsFace: true },
+  { id: 'pickFace', label: 'Muestra de piel del rostro', key: 'O', icon: <Pipette size={18} className="text-pink-300" />, needsFace: true },
   { id: 'pickBg', label: 'Muestra de piel de la escena', key: 'I', icon: <Pipette size={18} className="text-amber-300" /> },
 ];
 

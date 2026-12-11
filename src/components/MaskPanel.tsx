@@ -30,7 +30,7 @@ function Toggle({ label, hint, checked, onChange }: { label: string; hint: strin
     <label className="flex cursor-pointer items-start gap-3">
       <span className="relative mt-0.5 inline-flex shrink-0">
         <input type="checkbox" className="peer sr-only" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-        <span className="h-5 w-9 rounded-full bg-zinc-700 transition-colors peer-checked:bg-sky-500" />
+        <span className="h-5 w-9 rounded-full bg-zinc-700 transition-colors peer-checked:bg-gradient-to-r peer-checked:from-sky-500 peer-checked:to-glow" />
         <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4" />
       </span>
       <span className="text-xs leading-snug">

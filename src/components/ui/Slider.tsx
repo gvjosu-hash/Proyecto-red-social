@@ -59,7 +59,7 @@ export function Slider({ label, value, min, max, step = 1, defaultValue, onChang
         value={value}
         onChange={(e) => onChange(parseFloat(e.target.value))}
         style={{
-          background: track ?? `linear-gradient(to right, #38bdf8 0%, #38bdf8 ${pct}%, #3f3f46 ${pct}%, #3f3f46 100%)`,
+          background: track ?? `linear-gradient(to right, var(--color-sky-500) 0%, var(--color-sky-400) ${pct}%, var(--color-zinc-700) ${pct}%, var(--color-zinc-700) 100%)`,
         }}
         aria-label={label}
       />

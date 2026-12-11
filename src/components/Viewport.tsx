@@ -203,12 +203,12 @@ export function Viewport({ width, height, children, fitKey, cursor, pinchView = 
         style={{ cursor: spaceDown ? (panRef.current ? 'grabbing' : 'grab') : cursor }}
       >
         <div className="flex min-h-full min-w-full items-center justify-center" style={{ width: w + pad * 2, height: h + pad * 2, padding: pad }}>
-          <div className="relative shadow-2xl shadow-black/50" style={{ width: w, height: h }}>
+          <div className="relative shadow-[0_24px_60px_-12px_rgb(0_0_0/0.75)] ring-1 ring-white/[0.06]" style={{ width: w, height: h }}>
             {children(scale)}
           </div>
         </div>
       </div>
-      <div className="absolute bottom-3 left-3 flex items-center gap-0.5 rounded-full bg-zinc-900/80 p-1 text-xs text-zinc-300 shadow-lg ring-1 ring-white/5 backdrop-blur">
+      <div className="glass absolute bottom-7 left-3 flex md:bottom-3 items-center gap-0.5 rounded-full p-1 text-xs text-zinc-300">
         <button className="icon-btn" title="Alejar" onClick={() => setZoomAt(zoom / 1.25)}>
           <Minus size={14} />
         </button>

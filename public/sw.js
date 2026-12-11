@@ -1,6 +1,6 @@
 // Service worker mínimo: permite instalar la app y usarla sin conexión.
 // Las fotos del usuario nunca pasan por aquí (se leen como blobs locales).
-const CACHE = 'faceblend-v1';
+const CACHE = 'faceblend-v2';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {

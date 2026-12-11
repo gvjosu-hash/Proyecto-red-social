@@ -40,11 +40,14 @@ export function TopBar(p: TopBarProps) {
   }, [open]);
 
   return (
-    <header className="relative z-20 flex h-12 shrink-0 items-center gap-1 border-b border-white/[0.05] bg-zinc-950/80 px-2 pt-[env(safe-area-inset-top)] backdrop-blur sm:px-3">
-      <div className="flex items-center gap-2 pr-2">
-        <img src="/favicon.svg" alt="" className="h-7 w-7" />
-        <span className="hidden text-sm font-semibold tracking-tight text-zinc-100 sm:inline">FaceBlend</span>
+    <header className="relative z-20 flex h-14 shrink-0 items-center gap-1 border-b border-white/[0.05] bg-zinc-950/80 px-2 pt-[env(safe-area-inset-top)] backdrop-blur sm:px-4">
+      <div className="flex items-center gap-2.5 pr-3">
+        <img src="/favicon.svg" alt="" className="h-8 w-8 rounded-[10px] ring-1 ring-white/10" />
+        <span className="hidden text-[15px] font-semibold tracking-tight text-zinc-100 sm:inline">
+          Face<span className="text-brand">Blend</span>
+        </span>
       </div>
+      <div className="mr-1 hidden h-5 w-px bg-white/[0.07] sm:block" />
       <Button variant="ghost" className="px-2.5" icon={<Undo2 size={16} />} disabled={!p.canUndo} onClick={p.onUndo} title="Deshacer (Ctrl+Z)" aria-label="Deshacer" />
       <Button variant="ghost" className="px-2.5" icon={<Redo2 size={16} />} disabled={!p.canRedo} onClick={p.onRedo} title="Rehacer (Ctrl+Y)" aria-label="Rehacer" />
       <Button
@@ -70,16 +73,16 @@ export function TopBar(p: TopBarProps) {
           Guardar
         </Button>
         {open && (
-          <div className="absolute right-0 top-11 w-64 space-y-3 rounded-2xl bg-zinc-900 p-4 shadow-2xl ring-1 ring-white/10">
+          <div className="glass absolute right-0 top-12 w-72 space-y-3.5 rounded-2xl p-4">
             <div className="flex items-center justify-between">
               <span className="text-sm font-medium text-zinc-100">Guardar imagen</span>
               <button className="icon-btn" onClick={() => setOpen(false)} aria-label="Cerrar">
                 <X size={14} />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-1 rounded-lg bg-white/[0.04] p-1">
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-black/30 p-1 ring-1 ring-inset ring-white/[0.05]">
               {(['jpg', 'png'] as const).map((f) => (
-                <button key={f} onClick={() => setFormat(f)} className={`rounded-md py-1.5 text-xs font-medium uppercase ${format === f ? 'bg-zinc-700 text-white' : 'text-zinc-400'}`}>
+                <button key={f} onClick={() => setFormat(f)} className={`rounded-lg py-1.5 text-xs font-medium uppercase transition-colors ${format === f ? 'bg-white/10 text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-200'}`}>
                   {f}
                 </button>
               ))}
@@ -87,7 +90,7 @@ export function TopBar(p: TopBarProps) {
             {format === 'jpg' ? (
               <label className="flex items-center justify-between text-xs text-zinc-400">
                 Calidad
-                <input type="range" min={60} max={100} value={quality} onChange={(e) => setQuality(Number(e.target.value))} className="editor-range mx-3 flex-1" style={{ background: '#3f3f46' }} />
+                <input type="range" min={60} max={100} value={quality} onChange={(e) => setQuality(Number(e.target.value))} className="editor-range mx-3 flex-1" style={{ background: `linear-gradient(to right, var(--color-sky-500) ${((quality - 60) / 40) * 100}%, var(--color-zinc-700) ${((quality - 60) / 40) * 100}%)` }} />
                 <span className="w-8 text-right tabular-nums text-zinc-300">{quality}</span>
               </label>
             ) : (

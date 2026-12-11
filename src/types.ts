@@ -30,6 +30,10 @@ export interface Adjustments {
   /** 0..100 */
   opacity: number;
   blendMode: BlendMode;
+  /** 0..100: fusión del borde con la luz y el color de la escena (tipo Poisson) */
+  harmonize: number;
+  /** 0..100: suavizar el detalle para igualar la nitidez de la escena */
+  soften: number;
 }
 
 export interface LabStats {
@@ -156,6 +160,8 @@ export const DEFAULT_ADJUSTMENTS: Adjustments = {
   grainSize: 1,
   opacity: 100,
   blendMode: 'source-over',
+  harmonize: 80,
+  soften: 0,
 };
 
 export const DEFAULT_WARP: WarpSettings = { enabled: true, contour: 100, features: 35 };
