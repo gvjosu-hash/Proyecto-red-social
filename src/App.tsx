@@ -1,37 +1,55 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ImagePlus, User } from 'lucide-react';
-import type { BrushSettings, ColorMatch, EditDoc, FaceKeypoints, MaskSettings, MaskShape, Tool, Transform, Vec2 } from './types';
+import { ChevronDown, ImagePlus, Images, Loader2 } from 'lucide-react';
+import type {
+  BrushSettings,
+  ColorMatch,
+  EditDoc,
+  FaceKeypoints,
+  MaskSettings,
+  MaskShape,
+  PanelTab,
+  SourcePhoto,
+  Tool,
+  Transform,
+  Vec2,
+} from './types';
 import { DEFAULT_ADJUSTMENTS, DEFAULT_MATCH } from './types';
 import { CanvasEditor } from './components/CanvasEditor';
 import { SourceMaskEditor } from './components/SourceMaskEditor';
 import { Toolbar } from './components/Toolbar';
-import { TopBar } from './components/TopBar';
-import { ImageSlot, LayersPanel, TransformPanel } from './components/LayersPanel';
+import { TopBar, type ExportFormat } from './components/TopBar';
+import { ImagePicker, PhotosPanel } from './components/PhotosPanel';
 import { MaskPanel, type DetectStatus } from './components/MaskPanel';
 import { ColorMatchPanel } from './components/ColorMatchPanel';
 import { AdjustmentsPanel } from './components/AdjustmentsPanel';
 import { BrushPanel } from './components/BrushPanel';
+import { TabBar } from './components/PanelTabs';
 import { useHistory, type HistoryEntry } from './hooks/useHistory';
+import { useMediaQuery } from './hooks/useMediaQuery';
 import { computeTransfer } from './utils/colorMath';
-import { DEG, layerToBg, scalePolygon, shapeBounds } from './utils/geometry';
+import { DEG, alignTwoPoints, layerToBg, scalePolygon, shapeBounds } from './utils/geometry';
 import {
   applyEraser,
   buildFaceLayer,
   createCanvas,
   createEraserCanvas,
+  cropToSource,
   eraserDab,
   exportComposite,
   footprintStats,
   get2d,
+  remapEraser,
   renderFace,
   sampleBgPatch,
   sampleLayerPatch,
+  sourceToLayer,
   type FaceLayer,
 } from './utils/imageProcessing';
-import { detectFace, detectFaceNear } from './utils/faceDetection';
+import { analyzeFace, detectFace, detectFaceNear, detectSceneFace, matchScore } from './utils/faceDetection';
 import { downloadBlob, loadImageFile, type LoadedImage } from './utils/imageLoader';
 
 const DEFAULT_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipX: false };
+const AUTO_MATCH_STRENGTH = 80;
 
 function defaultEllipse(img: HTMLImageElement): MaskShape {
   const W = img.naturalWidth;
@@ -56,44 +74,114 @@ const isTyping = (e: KeyboardEvent) => {
   return !!el?.closest('input:not([type=range]):not([type=checkbox]), textarea, select');
 };
 
+let idSeq = 0;
+const newId = () => `src-${Date.now().toString(36)}-${idSeq++}`;
+
+/** Transformación que coloca los ojos de la foto sobre los ojos de la cara de la escena. */
+function alignToFace(layer: FaceLayer, src: FaceKeypoints, dst: FaceKeypoints, mirror: boolean): Transform {
+  const a1 = sourceToLayer(layer, src.leftEye);
+  const a2 = sourceToLayer(layer, src.rightEye);
+  // volteada: el ojo derecho del sujeto pasa al otro lado
+  return mirror ? alignTwoPoints(a1, a2, dst.rightEye, dst.leftEye, true) : alignTwoPoints(a1, a2, dst.leftEye, dst.rightEye, false);
+}
+
+interface EraserRecord {
+  canvas: HTMLCanvasElement;
+  offsetX: number;
+  offsetY: number;
+  k: number;
+}
+
+interface PendingAlign {
+  sourceId: string;
+  bgKp: FaceKeypoints;
+  mirror: boolean;
+  matchColor: boolean;
+}
+
 export default function App() {
+  const isMobile = useMediaQuery('(max-width: 767px)');
   const [bg, setBg] = useState<LoadedImage | null>(null);
-  const [src, setSrc] = useState<LoadedImage | null>(null);
-  const [tool, setTool] = useState<Tool>('move');
-  const [mask, setMask] = useState<MaskSettings | null>(null);
+  const [sources, setSources] = useState<SourcePhoto[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [tool, setToolState] = useState<Tool>('move');
+  const [tab, setTabState] = useState<PanelTab>('photos');
+  const [sheetOpen, setSheetOpen] = useState(true);
   const [doc, setDoc] = useState<EditDoc>({ transform: DEFAULT_TRANSFORM, adjustments: DEFAULT_ADJUSTMENTS, match: DEFAULT_MATCH });
   const [brush, setBrush] = useState<BrushSettings>({ size: 40, hardness: 30, flow: 60 });
+  const [restoreMode, setRestoreMode] = useState(false);
   const [sampleRadius, setSampleRadius] = useState(8);
   const [showOriginal, setShowOriginal] = useState(false);
   const [layer, setLayer] = useState<FaceLayer | null>(null);
   const [renderTick, setRenderTick] = useState(0);
-  const [srcKeypoints, setSrcKeypoints] = useState<FaceKeypoints | null>(null);
   const [autoMargin, setAutoMargin] = useState(-4);
-  const [detect, setDetect] = useState<DetectStatus>({ state: 'idle' });
-  const [aligning, setAligning] = useState(false);
+  const [busy, setBusy] = useState<null | 'best' | 'align' | 'compose'>(null);
   const [exporting, setExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  const active = sources.find((s) => s.id === activeId) ?? null;
 
   const processedRef = useRef(createCanvas(1, 1));
   const finalRef = useRef(createCanvas(1, 1));
   const eraserRef = useRef<HTMLCanvasElement | null>(null);
+  const erasersRef = useRef(new Map<string, EraserRecord>());
   const bgCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const prevLayerRef = useRef<FaceLayer | null>(null);
+  const layerRef = useRef<FaceLayer | null>(null);
+  layerRef.current = layer;
   const needsPlacementRef = useRef(true);
+  const autoComposeRef = useRef(false);
+  const pendingAlignRef = useRef<PendingAlign | null>(null);
   const eraserFrame = useRef(0);
   const docRef = useRef(doc);
   docRef.current = doc;
+  const sourcesRef = useRef(sources);
+  sourcesRef.current = sources;
+  const bgRef = useRef(bg);
+  bgRef.current = bg;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
 
   const history = useHistory();
   const { push: historyPush, reset: historyReset, current: historyCurrent } = history;
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 3500);
+    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 3200);
   }, []);
 
   const setTransform = useCallback((t: Transform) => setDoc((d) => ({ ...d, transform: t })), []);
   const setMatch = useCallback((m: ColorMatch) => setDoc((d) => ({ ...d, match: m })), []);
+  const updateSource = useCallback(
+    (id: string, patch: Partial<SourcePhoto>) => setSources((list) => list.map((s) => (s.id === id ? { ...s, ...patch } : s))),
+    [],
+  );
+
+  // ------------------------------------------------ herramientas y pestañas
+  const setTool = useCallback(
+    (t: Tool) => {
+      setToolState(t);
+      if (t === 'mask') setTabState('mask');
+      else if (t === 'eraser') setTabState('brush');
+      else if (t === 'pickBg' || t === 'pickFace') {
+        setTabState('skin');
+        if (isMobile) setSheetOpen(false); // más espacio para tocar la piel
+      } else setTabState((tb) => (tb === 'mask' || tb === 'brush' ? 'photos' : tb));
+    },
+    [isMobile],
+  );
+
+  const selectTab = (t: PanelTab) => {
+    if (isMobile && t === tab) {
+      setSheetOpen((o) => !o);
+      return;
+    }
+    setTabState(t);
+    setSheetOpen(true);
+    if (t === 'mask') setToolState(active ? 'mask' : 'move');
+    else if (t === 'brush') setToolState(layer ? 'eraser' : 'move');
+    else if (t !== 'skin' || tool === 'mask' || tool === 'eraser') setToolState('move');
+  };
 
   // ------------------------------------------------------------------ carga
   const onBgFile = async (file: File) => {
@@ -105,69 +193,122 @@ export default function App() {
       ctx.drawImage(img.image, 0, 0);
       bgCtxRef.current = ctx;
       setBg(img);
-      if (tool === 'mask' && src) setTool('move');
-      if (!src) notify('Fondo cargado. Ahora sube la foto del rostro.');
-      if (layer) needsPlacementRef.current = true;
+      if (tool === 'mask') setTool('move');
+      needsPlacementRef.current = true;
+      autoComposeRef.current = true;
+      setDoc((d) => ({ ...d, match: DEFAULT_MATCH }));
+      if (!sourcesRef.current.length) notify('Escena lista. Ahora añade una o varias fotos tuyas.');
     } catch (e) {
       notify((e as Error).message);
     }
   };
 
-  const runDetection = useCallback(
-    async (img: HTMLImageElement, margin: number) => {
-      setDetect({ state: 'loading' });
+  /** Detecta el rostro de una foto y ajusta su recorte. */
+  const detectSource = useCallback(
+    async (id: string, margin: number) => {
+      const s = sourcesRef.current.find((x) => x.id === id);
+      if (!s) return;
+      updateSource(id, { detect: 'loading' });
       try {
-        const kp = await detectFace(img);
+        const kp = await detectFace(s.image);
         if (!kp) {
-          setDetect({ state: 'error', message: 'No se encontró ningún rostro. Usa el óvalo o el lazo manual.' });
+          updateSource(id, { detect: 'error' });
           return;
         }
-        setSrcKeypoints(kp);
-        setMask((m) => ({
-          feather: m?.feather ?? Math.round(Math.min(img.naturalWidth, img.naturalHeight) * 0.015),
-          shape: { kind: 'polygon', points: scalePolygon(kp.oval, 1 + margin / 100) },
-        }));
-        setDetect({ state: 'done', message: 'Rostro detectado: contorno ajustado automáticamente.' });
+        const analysis = analyzeFace(s.image, kp);
+        setSources((list) =>
+          list.map((x) =>
+            x.id === id
+              ? { ...x, detect: 'done', keypoints: kp, analysis, mask: { ...x.mask, shape: { kind: 'polygon', points: scalePolygon(kp.oval, 1 + margin / 100) } } }
+              : x,
+          ),
+        );
       } catch (e) {
         console.warn(e);
-        setDetect({
-          state: 'error',
-          message: 'No se pudo cargar el detector facial (¿sin conexión?). Usa el óvalo o el lazo manual.',
-        });
+        updateSource(id, { detect: 'error' });
       }
     },
-    [],
+    [updateSource],
   );
 
-  const onSrcFile = async (file: File) => {
-    try {
-      const img = await loadImageFile(file);
-      if (src) URL.revokeObjectURL(src.url);
-      setSrc(img);
-      setSrcKeypoints(null);
-      prevLayerRef.current = null;
+  const onAddFiles = async (files: File[]) => {
+    const loaded: SourcePhoto[] = [];
+    for (const f of files) {
+      try {
+        const img = await loadImageFile(f);
+        const feather = Math.max(2, Math.round(Math.min(img.image.naturalWidth, img.image.naturalHeight) * 0.015));
+        loaded.push({
+          id: newId(),
+          image: img.image,
+          url: img.url,
+          name: img.name,
+          mask: { shape: defaultEllipse(img.image), feather },
+          keypoints: null,
+          analysis: null,
+          detect: 'loading',
+          score: null,
+          mirror: false,
+        });
+      } catch (e) {
+        notify((e as Error).message);
+      }
+    }
+    if (!loaded.length) return;
+    const first = !sourcesRef.current.length;
+    sourcesRef.current = [...sourcesRef.current, ...loaded];
+    setSources(sourcesRef.current);
+    if (first) {
+      setActiveId(loaded[0].id);
       needsPlacementRef.current = true;
-      const feather = Math.max(2, Math.round(Math.min(img.image.naturalWidth, img.image.naturalHeight) * 0.015));
-      setMask({ shape: defaultEllipse(img.image), feather });
-      setDoc((d) => ({ ...d, match: DEFAULT_MATCH }));
-      setTool('mask');
-      void runDetection(img.image, autoMargin);
-    } catch (e) {
-      notify((e as Error).message);
+    }
+    autoComposeRef.current = true;
+    notify(loaded.length > 1 ? `Analizando ${loaded.length} fotos…` : 'Analizando la foto…');
+    for (const s of loaded) await detectSource(s.id, autoMargin);
+  };
+
+  const onRemoveSource = (id: string) => {
+    const s = sources.find((x) => x.id === id);
+    if (s) URL.revokeObjectURL(s.url);
+    erasersRef.current.delete(id);
+    const rest = sources.filter((x) => x.id !== id);
+    setSources(rest);
+    if (id === activeId) setActiveId(rest[0]?.id ?? null);
+    if (!rest.length) {
+      needsPlacementRef.current = true;
+      setTool('move');
     }
   };
 
   // ------------------------------------------------------ capa del rostro
+  const maxLayerDim = isMobile ? 1024 : 1400;
   useEffect(() => {
-    if (!src || !mask) {
+    if (!active) {
       setLayer(null);
       return;
     }
-    const l = buildFaceLayer(src.image, mask);
-    setLayer(l);
-  }, [src, mask]);
+    setLayer(buildFaceLayer(active.image, active.mask, active.id, maxLayerDim));
+  }, [active?.id, active?.image, active?.mask, maxLayerDim]);
 
-  // Al cambiar la capa: conservar lo borrado y mantener la cara en su sitio.
+  /** Aplica una alineación con la cara de la escena (y opcionalmente iguala el tono). */
+  const applyAlignment = useCallback(
+    (l: FaceLayer, srcKp: FaceKeypoints, bgKp: FaceKeypoints, mirror: boolean, matchColor: boolean) => {
+      const t = alignToFace(l, srcKp, bgKp, mirror);
+      needsPlacementRef.current = false;
+      let match = docRef.current.match;
+      if (matchColor && bgCtxRef.current) {
+        const target = footprintStats(bgCtxRef.current, l, t);
+        if (target && l.stats)
+          match = { ...DEFAULT_MATCH, mode: 'global', enabled: true, strength: AUTO_MATCH_STRENGTH, source: l.stats, target };
+      }
+      const next = { ...docRef.current, transform: t, match };
+      setDoc(next);
+      return next;
+    },
+    [],
+  );
+
+  // Al cambiar la capa: conservar lo borrado, mantener la cara en su sitio y
+  // —si se cambió de foto— alinear la nueva donde estaba la anterior.
   useEffect(() => {
     const prev = prevLayerRef.current;
     prevLayerRef.current = layer;
@@ -175,32 +316,52 @@ export default function App() {
       eraserRef.current = null;
       return;
     }
-    const er = createEraserCanvas(layer.width, layer.height);
-    if (prev && eraserRef.current) {
-      const ctx = get2d(er, true);
-      ctx.globalCompositeOperation = 'copy';
-      ctx.drawImage(eraserRef.current, prev.offsetX - layer.offsetX, prev.offsetY - layer.offsetY);
-      // lo que queda fuera del recorte antiguo debe ser "no borrado"
-      ctx.globalCompositeOperation = 'destination-over';
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, layer.width, layer.height);
-      ctx.globalCompositeOperation = 'source-over';
-    }
+    const stored = erasersRef.current.get(layer.sourceId);
+    const er = stored ? remapEraser(stored, layer) : createEraserCanvas(layer.width, layer.height);
+    erasersRef.current.set(layer.sourceId, { canvas: er, offsetX: layer.offsetX, offsetY: layer.offsetY, k: layer.k });
     eraserRef.current = er;
 
-    if (prev && !needsPlacementRef.current) {
-      // el centro del recorte se desplazó en la foto origen: compensar en el fondo
-      const dcx = layer.offsetX + layer.width / 2 - (prev.offsetX + prev.width / 2);
-      const dcy = layer.offsetY + layer.height / 2 - (prev.offsetY + prev.height / 2);
-      setDoc((d) => {
-        const t = d.transform;
-        const [nx, ny] = layerToBg(t, [dcx, dcy]);
-        return { ...d, transform: { ...t, x: nx, y: ny } };
-      });
-    }
-  }, [layer]);
+    const kpOf = (id: string) => sourcesRef.current.find((s) => s.id === id)?.keypoints ?? null;
 
-  // Colocación inicial del rostro en el fondo
+    const pending = pendingAlignRef.current;
+    if (pending && pending.sourceId === layer.sourceId) {
+      pendingAlignRef.current = null;
+      const kp = kpOf(layer.sourceId);
+      if (kp) {
+        applyAlignment(layer, kp, pending.bgKp, pending.mirror, pending.matchColor);
+        return;
+      }
+    }
+    if (!prev || needsPlacementRef.current || !bgRef.current) return;
+    const t0 = docRef.current.transform;
+
+    if (prev.sourceId === layer.sourceId) {
+      // misma foto, otro recorte: el mismo punto de la foto debe quedar en el mismo sitio
+      const center: Vec2 = [layer.offsetX + layer.width / (2 * layer.k), layer.offsetY + layer.height / (2 * layer.k)];
+      const [x, y] = layerToBg(t0, sourceToLayer(prev, center));
+      setTransform({ ...t0, x, y, scale: (t0.scale * prev.k) / layer.k });
+      return;
+    }
+
+    // Otra foto: llevar sus ojos a donde estaban los de la anterior
+    const oldKp = kpOf(prev.sourceId);
+    const newKp = kpOf(layer.sourceId);
+    let t: Transform;
+    if (oldKp && newKp) {
+      const bA = layerToBg(t0, sourceToLayer(prev, oldKp.leftEye));
+      const bB = layerToBg(t0, sourceToLayer(prev, oldKp.rightEye));
+      t = alignTwoPoints(sourceToLayer(layer, newKp.leftEye), sourceToLayer(layer, newKp.rightEye), bA, bB, t0.flipX);
+    } else {
+      t = { ...t0, scale: (t0.scale * prev.height) / layer.height };
+    }
+    const m = docRef.current.match;
+    let match = m;
+    if (m.mode === 'global' && m.target && layer.stats) match = { ...m, source: layer.stats };
+    else if (m.mode === 'patch' && m.source) match = { ...m, source: null, facePoint: null };
+    setDoc((d) => ({ ...d, transform: t, match }));
+  }, [layer, applyAlignment, setTransform]);
+
+  // Colocación inicial (si no hay alineación automática)
   useEffect(() => {
     if (!layer || !bg || !needsPlacementRef.current) return;
     needsPlacementRef.current = false;
@@ -217,6 +378,96 @@ export default function App() {
     setDoc(next);
     historyReset({ doc: next, eraser: null });
   }, [layer, bg, historyReset]);
+
+  // ----------------------------------- elegir la mejor foto y componer solo
+  /**
+   * Busca la cara de la escena, puntúa cada foto por pose y luz, activa la
+   * mejor (volteándola si encaja mejor así), la alinea por los ojos y opcionalmente iguala el tono.
+   */
+  const composeBest = useCallback(
+    async (opts: { near: boolean; matchColor: boolean; onlyActive?: boolean }) => {
+      const b = bgRef.current;
+      const list = sourcesRef.current;
+      if (!b || !list.length) return;
+      const l = layerRef.current;
+      const t = docRef.current.transform;
+      const bgKp =
+        opts.near && l && !needsPlacementRef.current
+          ? await detectFaceNear(b.image, [t.x, t.y], Math.max(l.width, l.height) * t.scale)
+          : await detectSceneFace(b.image);
+      if (!bgKp) {
+        notify('No encontré una cara en la escena. Coloca tu rostro a mano y pulsa "Alinear".');
+        return false;
+      }
+      const bgAnalysis = analyzeFace(b.image, bgKp);
+      const scored = list.map((s) => (s.analysis ? { id: s.id, ...matchScore(s.analysis, bgAnalysis) } : { id: s.id, score: null, mirror: false }));
+      if (!opts.onlyActive) setSources((cur) => cur.map((s) => ({ ...s, ...(scored.find((x) => x.id === s.id) ?? {}) })));
+
+      const candidates = scored.filter((s) => s.score !== null && list.find((x) => x.id === s.id)?.keypoints);
+      const pick = opts.onlyActive
+        ? candidates.find((c) => c.id === activeIdRef.current)
+        : candidates.sort((a, c) => (c.score ?? 0) - (a.score ?? 0))[0];
+      if (!pick) {
+        notify('No se detectó la cara en tus fotos. Ajusta el recorte a mano.');
+        return false;
+      }
+      const mirror = opts.onlyActive ? t.flipX : pick.mirror;
+      const srcKp = list.find((x) => x.id === pick.id)!.keypoints!;
+      if (l && l.sourceId === pick.id) {
+        const next = applyAlignment(l, srcKp, bgKp, mirror, opts.matchColor);
+        historyPush({ doc: next, eraser: historyCurrent()?.eraser ?? null });
+      } else {
+        pendingAlignRef.current = { sourceId: pick.id, bgKp, mirror, matchColor: opts.matchColor };
+        setActiveId(pick.id);
+      }
+      return pick;
+    },
+    [applyAlignment, notify, historyPush, historyCurrent],
+  );
+  // Composición automática cuando hay escena + fotos analizadas
+  useEffect(() => {
+    if (!autoComposeRef.current || !bg || !sources.length || sources.some((s) => s.detect === 'loading')) return;
+    if (!sources.some((s) => s.keypoints)) {
+      autoComposeRef.current = false;
+      return;
+    }
+    autoComposeRef.current = false;
+    setBusy('compose');
+    composeBest({ near: false, matchColor: true })
+      .then((pick) => {
+        if (pick && typeof pick === 'object')
+          notify(sources.length > 1 ? `Elegí la foto que mejor encaja (${pick.score}%) y la alineé.` : 'Rostro alineado y tono igualado.');
+      })
+      .catch((e) => {
+        console.warn(e);
+        notify('El detector facial no está disponible: coloca el rostro a mano.');
+      })
+      .finally(() => setBusy(null));
+  }, [bg, sources, composeBest, notify]);
+
+  const onBest = async () => {
+    setBusy('best');
+    try {
+      const pick = await composeBest({ near: true, matchColor: true });
+      if (pick && typeof pick === 'object') notify(`Mejor coincidencia: ${pick.score}%${pick.mirror ? ' (volteada)' : ''}.`);
+    } catch {
+      notify('No se pudo cargar el detector facial.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onAutoAlign = async () => {
+    setBusy('align');
+    try {
+      const ok = await composeBest({ near: true, matchColor: false, onlyActive: true });
+      if (ok) notify('Alineado con la cara más cercana.');
+    } catch {
+      notify('No se pudo cargar el detector facial. Alinea a mano.');
+    } finally {
+      setBusy(null);
+    }
+  };
 
   // ------------------------------------------------- pipeline de color
   const transfer = useMemo(() => {
@@ -248,7 +499,6 @@ export default function App() {
     return er ? get2d(er, true).getImageData(0, 0, er.width, er.height) : null;
   };
 
-  // Confirmación diferida de cambios de transformación/ajustes
   useEffect(() => {
     if (!layer) return;
     const id = window.setTimeout(() => {
@@ -321,15 +571,18 @@ export default function App() {
     setMatch({ ...m, mode: 'patch', enabled: true, target: stats, bgPoint: p, ...(wasGlobal ? { source: null, facePoint: null } : {}) });
     if (!m.source || wasGlobal) {
       if (layer) setTool('pickFace');
-      notify('Muestra del fondo tomada. Ahora haz clic en la piel del rostro insertado.');
-    } else notify('Igualación actualizada.');
+      notify('Ahora toca la misma zona de piel en tu rostro.');
+    } else {
+      setTool('move');
+      notify('Tono de piel igualado.');
+    }
   };
 
   const onPickFace = (crop: Vec2) => {
     if (!layer) return;
     const [x, y] = crop;
     if (x < 0 || y < 0 || x >= layer.width || y >= layer.height || layer.mask[Math.floor(y) * layer.width + Math.floor(x)] < 0.1) {
-      notify('Haz clic dentro del rostro insertado.');
+      notify('Toca dentro de tu rostro.');
       return;
     }
     const stats = sampleLayerPatch(layer, x, y, sampleRadius / doc.transform.scale);
@@ -341,14 +594,15 @@ export default function App() {
       mode: 'patch',
       enabled: true,
       source: stats,
-      facePoint: [x + layer.offsetX, y + layer.offsetY],
+      facePoint: cropToSource(layer, crop),
       ...(wasGlobal ? { target: null, bgPoint: null } : {}),
     });
     if (!m.target || wasGlobal) {
       setTool('pickBg');
-      notify('Muestra del rostro tomada. Ahora haz clic en la piel del fondo.');
+      notify('Ahora toca la misma zona de piel en la escena.');
     } else {
-      notify('Igualación de piel aplicada.');
+      setTool('move');
+      notify('Tono de piel igualado.');
     }
   };
 
@@ -356,57 +610,22 @@ export default function App() {
     if (!layer || !bgCtxRef.current) return;
     const target = footprintStats(bgCtxRef.current, layer, doc.transform);
     if (!layer.stats || !target) {
-      notify('Coloca el rostro sobre la cara del fondo para igualar automáticamente.');
+      notify('Coloca tu rostro sobre la cara de la escena para igualar el tono.');
       return;
     }
     setMatch({ ...doc.match, mode: 'global', enabled: true, source: layer.stats, target, bgPoint: null, facePoint: null });
-    notify('Igualación global (Reinhard Lab) aplicada con la zona bajo el rostro.');
-  };
-
-  // ---------------------------------------------------- auto-alinear
-  const onAutoAlign = async () => {
-    if (!bg || !src || !layer) return;
-    setAligning(true);
-    try {
-      let srcKp = srcKeypoints;
-      if (!srcKp) {
-        srcKp = await detectFace(src.image);
-        setSrcKeypoints(srcKp);
-      }
-      // Buscar la cara del fondo más cercana a donde está colocado el rostro ahora
-      const t0 = doc.transform;
-      const approx = Math.max(layer.width, layer.height) * t0.scale;
-      const bgKp = await detectFaceNear(bg.image, [t0.x, t0.y], approx);
-      if (!srcKp || !bgKp) {
-        notify(!srcKp ? 'No se detectó rostro en la foto origen.' : 'No se detectó rostro en el fondo.');
-        return;
-      }
-      const cx = layer.offsetX + layer.width / 2;
-      const cy = layer.offsetY + layer.height / 2;
-      const sL: Vec2 = [srcKp.leftEye[0] - cx, srcKp.leftEye[1] - cy];
-      const sR: Vec2 = [srcKp.rightEye[0] - cx, srcKp.rightEye[1] - cy];
-      const u: Vec2 = [sR[0] - sL[0], sR[1] - sL[1]];
-      const v: Vec2 = [bgKp.rightEye[0] - bgKp.leftEye[0], bgKp.rightEye[1] - bgKp.leftEye[1]];
-      const scale = Math.hypot(...v) / Math.max(1e-3, Math.hypot(...u));
-      const rotation = (Math.atan2(v[1], v[0]) - Math.atan2(u[1], u[0])) / DEG;
-      const midS: Vec2 = [(sL[0] + sR[0]) / 2, (sL[1] + sR[1]) / 2];
-      const midT: Vec2 = [(bgKp.leftEye[0] + bgKp.rightEye[0]) / 2, (bgKp.leftEye[1] + bgKp.rightEye[1]) / 2];
-      const base: Transform = { x: 0, y: 0, scale, rotation, flipX: false };
-      const off = layerToBg(base, midS);
-      setTransform({ ...base, x: midT[0] - off[0], y: midT[1] - off[1] });
-      notify('Rostro alineado con los ojos de la cara del fondo más cercana.');
-    } catch (e) {
-      console.warn(e);
-      notify('No se pudo cargar el detector facial. Alinea manualmente.');
-    } finally {
-      setAligning(false);
-    }
+    notify('Tono igualado con la piel que hay bajo tu rostro.');
   };
 
   // ------------------------------------------------------- máscara
-  const setMaskShape = (shape: MaskShape) => setMask((m) => (m ? { ...m, shape } : m));
+  const setMask = (fn: (m: MaskSettings) => MaskSettings) => {
+    if (!activeId) return;
+    setSources((list) => list.map((s) => (s.id === activeId ? { ...s, mask: fn(s.mask) } : s)));
+  };
+  const setMaskShape = (shape: MaskShape) => setMask((m) => ({ ...m, shape }));
 
   const onMaskKind = (kind: 'ellipse' | 'polygon') => {
+    const mask = active?.mask;
     if (!mask || mask.shape.kind === kind) return;
     if (kind === 'polygon' && mask.shape.kind === 'ellipse') setMaskShape({ kind: 'polygon', points: ellipseToPolygon(mask.shape) });
     if (kind === 'ellipse') {
@@ -417,24 +636,37 @@ export default function App() {
 
   const onAutoMargin = (v: number) => {
     setAutoMargin(v);
-    if (srcKeypoints) setMaskShape({ kind: 'polygon', points: scalePolygon(srcKeypoints.oval, 1 + v / 100) });
+    if (active?.keypoints) setMaskShape({ kind: 'polygon', points: scalePolygon(active.keypoints.oval, 1 + v / 100) });
   };
 
+  const detectStatus: DetectStatus = !active
+    ? { state: 'idle' }
+    : active.detect === 'loading'
+      ? { state: 'loading' }
+      : active.detect === 'done'
+        ? { state: 'done', message: 'Contorno de la cara detectado automáticamente.' }
+        : active.detect === 'error'
+          ? { state: 'error', message: 'No se detectó la cara. Ajusta el óvalo o dibuja el contorno con el lazo.' }
+          : { state: 'idle' };
+
   // ----------------------------------------------------------- export
-  const onExport = async (format: 'png' | 'jpg', quality: number) => {
+  const onExport = async (format: ExportFormat, quality: number, share: boolean) => {
     if (!bg) return;
     setExporting(true);
     try {
-      const blob = await exportComposite(
-        bg.image,
-        layer ? finalRef.current : null,
-        doc.transform,
-        doc.adjustments,
-        format === 'png' ? 'image/png' : 'image/jpeg',
-        quality,
-      );
-      const base = bg.name.replace(/\.[^.]+$/, '');
-      downloadBlob(blob, `${base}-faceblend.${format}`);
+      const type = format === 'png' ? 'image/png' : 'image/jpeg';
+      const blob = await exportComposite(bg.image, layer ? finalRef.current : null, doc.transform, doc.adjustments, type, quality);
+      const name = `${bg.name.replace(/\.[^.]+$/, '')}-faceblend.${format}`;
+      if (share) {
+        try {
+          await navigator.share({ files: [new File([blob], name, { type })], title: 'FaceBlend' });
+        } catch (e) {
+          if ((e as Error).name !== 'AbortError') downloadBlob(blob, name);
+        }
+      } else {
+        downloadBlob(blob, name);
+        notify('Imagen guardada.');
+      }
     } catch (e) {
       notify((e as Error).message);
     } finally {
@@ -467,31 +699,24 @@ export default function App() {
     if (mod) return;
     const t = doc.transform;
     const step = e.shiftKey ? 10 : 1;
-    switch (e.key) {
+    switch (e.key.toLowerCase()) {
       case 'v':
-      case 'V':
         setTool('move');
         break;
       case 'm':
-      case 'M':
-        if (src) setTool('mask');
+        if (active) setTool('mask');
         break;
       case 'e':
-      case 'E':
       case 'b':
-      case 'B':
         if (layer) setTool('eraser');
         break;
       case 'i':
-      case 'I':
         if (bg) setTool('pickBg');
         break;
       case 'o':
-      case 'O':
         if (layer) setTool('pickFace');
         break;
       case 'h':
-      case 'H':
         if (layer) setTransform({ ...t, flipX: !t.flipX });
         break;
       case '[':
@@ -500,7 +725,7 @@ export default function App() {
       case ']':
         setBrush((b) => ({ ...b, size: Math.min(400, Math.round(b.size * 1.15) + 1) }));
         break;
-      case 'Escape':
+      case 'escape':
         if (tool !== 'mask') setTool('move');
         break;
       default:
@@ -530,104 +755,63 @@ export default function App() {
 
   // ------------------------------------------------------------- vista
   const hasFace = !!layer;
-  const editingMask = tool === 'mask' && !!src && !!mask;
-  const srcMax = src ? Math.min(src.image.naturalWidth, src.image.naturalHeight) : 100;
+  const editingMask = tool === 'mask' && !!active;
+  const srcMax = active ? Math.min(active.image.naturalWidth, active.image.naturalHeight) : 100;
   const facePointCrop: Vec2 | null =
-    doc.match.facePoint && layer ? [doc.match.facePoint[0] - layer.offsetX, doc.match.facePoint[1] - layer.offsetY] : null;
+    doc.match.facePoint && layer
+      ? [(doc.match.facePoint[0] - layer.offsetX) * layer.k, (doc.match.facePoint[1] - layer.offsetY) * layer.k]
+      : null;
 
   const hint: Record<Tool, string> = {
-    move: 'Mover: arrastra el rostro · esquinas = escala · círculo = rotar · Ctrl+rueda = zoom · Espacio+arrastrar = desplazar',
-    mask: 'Recorte: define la zona del rostro en la foto origen · pulsa V para volver a la composición',
-    eraser: 'Borrador: pinta para ocultar bordes sobrantes · Alt = restaurar · [ ] = tamaño',
-    pickBg: 'Cuentagotas FONDO: haz clic en una zona de piel bien iluminada de la escena',
-    pickFace: 'Cuentagotas ROSTRO: haz clic en la piel equivalente del rostro insertado',
+    move: 'Arrastra para mover · esquinas = tamaño · círculo = giro · Ctrl+rueda = zoom · Espacio+arrastrar = desplazar',
+    mask: 'Define qué parte de tu foto se recorta · V para volver a la escena',
+    eraser: 'Pinta sobre los bordes sobrantes · Alt = restaurar · [ ] = tamaño',
+    pickBg: 'Haz clic en una zona de piel bien iluminada de la escena',
+    pickFace: 'Haz clic en la misma zona de piel de tu rostro',
   };
 
-  return (
-    <div className="flex h-full flex-col bg-neutral-950 text-neutral-200">
-      <TopBar
-        canUndo={history.canUndo}
-        canRedo={history.canRedo}
-        onUndo={undo}
-        onRedo={redo}
-        comparing={showOriginal}
-        onCompare={setShowOriginal}
-        canExport={!!bg}
-        onExport={onExport}
-        exporting={exporting}
-        bgInfo={bg ? `${bg.image.naturalWidth} × ${bg.image.naturalHeight} px` : null}
-      />
-      <div className="flex min-h-0 flex-1">
-        <Toolbar
-          tool={tool}
-          onTool={(t) => (t === 'mask' && !src ? notify('Primero sube la foto del rostro.') : setTool(t))}
-          onFlip={() => setTransform({ ...doc.transform, flipX: !doc.transform.flipX })}
-          hasFace={hasFace}
-        />
-        <main className="relative min-w-0 flex-1 bg-neutral-950">
-          {editingMask ? (
-            <SourceMaskEditor src={src!.image} srcKey={src!.url} shape={mask!.shape} feather={mask!.feather} onChange={setMaskShape} />
-          ) : bg ? (
-            <CanvasEditor
-              bg={bg.image}
-              bgKey={bg.url}
-              face={layer ? finalRef.current : null}
-              renderTick={renderTick}
-              transform={doc.transform}
-              adjustments={doc.adjustments}
-              showOriginal={showOriginal}
-              tool={tool}
-              brush={brush}
-              sampleRadius={sampleRadius}
-              bgPoint={doc.match.bgPoint}
-              facePoint={facePointCrop}
-              onTransform={setTransform}
-              onTransformEnd={() => {}}
-              onEraseDab={onEraseDab}
-              onStrokeEnd={onStrokeEnd}
-              onPickBg={onPickBg}
-              onPickFace={onPickFace}
-            />
-          ) : (
-            <EmptyState onBgFile={onBgFile} onSrcFile={onSrcFile} src={src} />
-          )}
-          {editingMask && (
-            <div className="absolute left-1/2 top-3 -translate-x-1/2 rounded-full border border-sky-500/30 bg-neutral-900/90 px-3 py-1 text-[11px] text-sky-300 backdrop-blur">
-              Editando recorte en la foto origen ·{' '}
-              <button className="underline hover:text-white" onClick={() => setTool('move')}>
-                volver a la composición (V)
-              </button>
-            </div>
-          )}
-          {toast && (
-            <div className="pointer-events-none absolute bottom-12 left-1/2 -translate-x-1/2 rounded-md border border-white/10 bg-neutral-800/95 px-3 py-2 text-xs text-neutral-100 shadow-xl">
-              {toast}
-            </div>
-          )}
-        </main>
-        <aside className="w-72 shrink-0 overflow-y-auto border-l border-white/5 bg-neutral-900 xl:w-80">
-          <LayersPanel
-            bgThumb={bg?.url ?? null}
+  const panel = (() => {
+    switch (tab) {
+      case 'photos':
+        return (
+          <PhotosPanel
+            bgUrl={bg?.url ?? null}
             bgName={bg?.name ?? null}
-            srcThumb={src?.url ?? null}
-            srcName={src?.name ?? null}
             onBgFile={onBgFile}
-            onSrcFile={onSrcFile}
+            sources={sources}
+            activeId={activeId}
+            onSelect={(id) => {
+              if (id !== activeId) setActiveId(id);
+            }}
+            onRemove={onRemoveSource}
+            onAddFiles={onAddFiles}
+            onBest={onBest}
+            bestBusy={busy === 'best' || busy === 'compose'}
+            transform={doc.transform}
+            transformDisabled={!hasFace || !bg}
+            onTransform={setTransform}
+            onCenter={() => bg && setTransform({ ...doc.transform, x: bg.image.naturalWidth / 2, y: bg.image.naturalHeight / 2 })}
+            onAutoAlign={onAutoAlign}
+            aligning={busy === 'align'}
           />
+        );
+      case 'mask':
+        return (
           <MaskPanel
-            mask={mask}
-            onFeather={(v) => setMask((m) => (m ? { ...m, feather: v } : m))}
+            mask={active?.mask ?? null}
+            onFeather={(v) => setMask((m) => ({ ...m, feather: v }))}
             onKind={onMaskKind}
-            onEllipse={(patch) => mask?.shape.kind === 'ellipse' && setMaskShape({ ...mask.shape, ...patch })}
-            onDetect={() => src && runDetection(src.image, autoMargin)}
-            detect={detect}
+            onEllipse={(patch) => active?.mask.shape.kind === 'ellipse' && setMaskShape({ ...active.mask.shape, ...patch })}
+            onDetect={() => active && detectSource(active.id, autoMargin)}
+            detect={detectStatus}
             autoMargin={autoMargin}
             onAutoMargin={onAutoMargin}
-            hasAuto={!!srcKeypoints}
+            hasAuto={!!active?.keypoints}
             maxFeather={Math.max(10, Math.round(srcMax * 0.08))}
-            onEditMask={() => src && setTool('mask')}
-            editing={editingMask}
           />
+        );
+      case 'skin':
+        return (
           <ColorMatchPanel
             match={doc.match}
             tool={tool}
@@ -640,53 +824,179 @@ export default function App() {
             onGlobal={onGlobalMatch}
             onReset={() => setMatch(DEFAULT_MATCH)}
           />
-          <AdjustmentsPanel value={doc.adjustments} disabled={!hasFace} onChange={(adj) => setDoc((d) => ({ ...d, adjustments: adj }))} />
-          <TransformPanel
-            transform={doc.transform}
-            disabled={!hasFace || !bg}
-            onChange={setTransform}
-            onCenter={() => bg && setTransform({ ...doc.transform, x: bg.image.naturalWidth / 2, y: bg.image.naturalHeight / 2 })}
-            onAutoAlign={onAutoAlign}
-            aligning={aligning}
+        );
+      case 'adjust':
+        return <AdjustmentsPanel value={doc.adjustments} disabled={!hasFace} onChange={(adj) => setDoc((d) => ({ ...d, adjustments: adj }))} />;
+      case 'brush':
+        return <BrushPanel brush={brush} onChange={setBrush} onClear={clearEraser} disabled={!hasFace} restore={restoreMode} onRestore={setRestoreMode} />;
+    }
+  })();
+
+  const tabDisabled = { mask: !active, brush: !hasFace || !bg, skin: !hasFace || !bg, adjust: !hasFace };
+  const showEmpty = !bg || !sources.length;
+
+  return (
+    <div className="flex h-dvh flex-col bg-zinc-950 text-zinc-200">
+      <TopBar
+        canUndo={history.canUndo}
+        canRedo={history.canRedo}
+        onUndo={undo}
+        onRedo={redo}
+        comparing={showOriginal}
+        onCompare={setShowOriginal}
+        canExport={!!bg}
+        onExport={onExport}
+        exporting={exporting}
+        bgInfo={bg ? `${bg.image.naturalWidth} × ${bg.image.naturalHeight}` : null}
+      />
+      <div className="flex min-h-0 flex-1">
+        {!showEmpty && (
+          <Toolbar
+            tool={tool}
+            onTool={setTool}
+            onFlip={() => setTransform({ ...doc.transform, flipX: !doc.transform.flipX })}
+            hasFace={hasFace}
           />
-          <BrushPanel brush={brush} onChange={setBrush} onClear={clearEraser} disabled={!hasFace} />
-        </aside>
+        )}
+        <main className="relative min-w-0 flex-1">
+          {showEmpty ? (
+            <EmptyState bg={bg} sources={sources} onBgFile={onBgFile} onAddFiles={onAddFiles} />
+          ) : editingMask ? (
+            <SourceMaskEditor src={active!.image} srcKey={active!.id} shape={active!.mask.shape} feather={active!.mask.feather} onChange={setMaskShape} />
+          ) : (
+            <CanvasEditor
+              bg={bg!.image}
+              bgKey={bg!.url}
+              face={layer ? finalRef.current : null}
+              renderTick={renderTick}
+              transform={doc.transform}
+              adjustments={doc.adjustments}
+              showOriginal={showOriginal}
+              tool={tool}
+              brush={brush}
+              restoreMode={restoreMode}
+              sampleRadius={sampleRadius}
+              bgPoint={doc.match.bgPoint}
+              facePoint={facePointCrop}
+              onTransform={setTransform}
+              onTransformEnd={() => {}}
+              onEraseDab={onEraseDab}
+              onStrokeEnd={onStrokeEnd}
+              onPickBg={onPickBg}
+              onPickFace={onPickFace}
+            />
+          )}
+          {editingMask && (
+            <div className="absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full bg-zinc-900/85 py-1 pl-3 pr-1 text-xs text-zinc-300 shadow-lg ring-1 ring-white/10 backdrop-blur">
+              Recortando tu foto
+              <button className="rounded-full bg-sky-500 px-3 py-1 font-medium text-white" onClick={() => setTool('move')}>
+                Listo
+              </button>
+            </div>
+          )}
+          {(tool === 'pickBg' || tool === 'pickFace') && !editingMask && (
+            <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 whitespace-nowrap rounded-full bg-zinc-900/85 px-3 py-1.5 text-xs text-zinc-200 shadow-lg ring-1 ring-white/10 backdrop-blur">
+              {tool === 'pickBg' ? 'Toca la piel de la escena' : 'Toca la piel de tu rostro'}
+            </div>
+          )}
+          {busy === 'compose' && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-zinc-950/40">
+              <div className="flex items-center gap-2 rounded-full bg-zinc-900/90 px-4 py-2 text-sm text-zinc-100 shadow-xl ring-1 ring-white/10">
+                <Loader2 size={16} className="animate-spin text-sky-400" />
+                Colocando tu rostro…
+              </div>
+            </div>
+          )}
+          {toast && (
+            <div className="pointer-events-none absolute bottom-16 left-1/2 w-max max-w-[90%] -translate-x-1/2 rounded-xl bg-zinc-800/95 px-4 py-2.5 text-center text-xs text-zinc-100 shadow-xl ring-1 ring-white/10 md:bottom-14">
+              {toast}
+            </div>
+          )}
+        </main>
+        {!isMobile && !showEmpty && (
+          <aside className="flex w-80 shrink-0 flex-col border-l border-white/[0.05] bg-zinc-900/60">
+            <TabBar variant="top" tab={tab} onTab={selectTab} disabled={tabDisabled} />
+            <div className="min-h-0 flex-1 overflow-y-auto">{panel}</div>
+          </aside>
+        )}
       </div>
-      <footer className="flex h-6 shrink-0 items-center justify-between border-t border-white/5 bg-neutral-900 px-3 text-[11px] text-neutral-500">
-        <span className="truncate">{hint[tool]}</span>
-        <span className="hidden md:inline">Las imágenes nunca salen de tu navegador</span>
-      </footer>
+      {isMobile && !showEmpty && (
+        <div className="shrink-0 bg-zinc-900">
+          {sheetOpen && (
+            <div className="relative max-h-[42dvh] overflow-y-auto overscroll-contain border-t border-white/[0.06]">
+              <button
+                className="sticky top-0 z-10 flex w-full justify-center bg-zinc-900/95 py-1.5 text-zinc-500 backdrop-blur"
+                onClick={() => setSheetOpen(false)}
+                aria-label="Ocultar panel"
+              >
+                <ChevronDown size={18} />
+              </button>
+              <div className="-mt-2">{panel}</div>
+            </div>
+          )}
+          <TabBar variant="bottom" tab={tab} open={sheetOpen} onTab={selectTab} disabled={tabDisabled} />
+        </div>
+      )}
+      {!isMobile && !showEmpty && (
+        <footer className="flex h-7 shrink-0 items-center justify-between border-t border-white/[0.05] bg-zinc-950 px-4 text-[11px] text-zinc-500">
+          <span className="truncate">{hint[tool]}</span>
+          <span>Tus fotos nunca salen del navegador</span>
+        </footer>
+      )}
     </div>
   );
 }
 
-function EmptyState({ onBgFile, onSrcFile, src }: { onBgFile: (f: File) => void; onSrcFile: (f: File) => void; src: LoadedImage | null }) {
+function EmptyState({
+  bg,
+  sources,
+  onBgFile,
+  onAddFiles,
+}: {
+  bg: LoadedImage | null;
+  sources: SourcePhoto[];
+  onBgFile: (f: File) => void;
+  onAddFiles: (f: File[]) => void;
+}) {
+  const card = 'group flex cursor-pointer items-center gap-4 rounded-2xl bg-white/[0.04] p-4 text-left ring-1 ring-white/[0.06] transition hover:bg-white/[0.07] hover:ring-sky-400/40';
   return (
-    <div className="flex h-full items-center justify-center p-8">
-      <div className="w-full max-w-lg space-y-4 text-center">
-        <h1 className="text-xl font-semibold text-neutral-100">Montaje facial con igualación de piel</h1>
-        <p className="text-sm text-neutral-400">
-          Sube la escena destino y la foto con el rostro. Todo el procesamiento ocurre en tu navegador.
-        </p>
-        <div className="space-y-2 text-left">
-          <ImageSlot
-            label="1 · Fondo / Escena"
-            hint="Arrastra aquí o haz clic para elegir"
-            icon={<ImagePlus size={18} />}
-            thumb={null}
-            name={null}
-            onFile={onBgFile}
-          />
-          <ImageSlot
-            label="2 · Rostro"
-            hint="La cara que quieres insertar"
-            icon={<User size={18} />}
-            thumb={src?.url ?? null}
-            name={src?.name ?? null}
-            onFile={onSrcFile}
-          />
+    <div className="flex h-full items-center justify-center overflow-y-auto p-5">
+      <div className="w-full max-w-md space-y-6">
+        <div className="space-y-2 text-center">
+          <h1 className="text-2xl font-semibold tracking-tight text-white">Pon tu cara en cualquier foto</h1>
+          <p className="text-sm text-zinc-400">Elige la escena y tus fotos: FaceBlend recorta, alinea e iguala el tono de piel por ti.</p>
         </div>
+        <div className="space-y-3">
+          <ImagePicker onFiles={(f) => onBgFile(f[0])} className={card}>
+            <Step n={1} done={!!bg} thumb={bg?.url} icon={<ImagePlus size={20} />} />
+            <div className="min-w-0">
+              <div className="font-medium text-zinc-100">La escena</div>
+              <div className="truncate text-sm text-zinc-500">{bg ? bg.name : 'La foto donde quieres aparecer'}</div>
+            </div>
+          </ImagePicker>
+          <ImagePicker multiple onFiles={onAddFiles} className={card}>
+            <Step n={2} done={sources.length > 0} thumb={sources[0]?.url} icon={<Images size={20} />} />
+            <div className="min-w-0">
+              <div className="font-medium text-zinc-100">Tus fotos</div>
+              <div className="text-sm text-zinc-500">
+                {sources.length ? `${sources.length} foto${sources.length > 1 ? 's' : ''} · toca para añadir más` : 'Elige una o varias: se usará la que mejor encaje'}
+              </div>
+            </div>
+          </ImagePicker>
+        </div>
+        <p className="text-center text-xs text-zinc-600">Todo se procesa en tu dispositivo. Nada se sube a internet.</p>
       </div>
+    </div>
+  );
+}
+
+function Step({ n, done, thumb, icon }: { n: number; done: boolean; thumb?: string; icon: React.ReactNode }) {
+  return (
+    <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-zinc-800 text-zinc-400 group-hover:text-sky-300">
+      {thumb ? <img src={thumb} alt="" className="h-full w-full object-cover" /> : icon}
+      <span className={`absolute left-1 top-1 flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${done ? 'bg-emerald-500 text-white' : 'bg-zinc-950/80 text-zinc-300'}`}>
+        {done ? '✓' : n}
+      </span>
     </div>
   );
 }

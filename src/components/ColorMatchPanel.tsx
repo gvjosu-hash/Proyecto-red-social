@@ -1,4 +1,4 @@
-import { ArrowRight, Pipette, Palette, RotateCcw, Wand2 } from 'lucide-react';
+import { ArrowLeft, Pipette, RotateCcw, Wand2 } from 'lucide-react';
 import type { ColorMatch, Tool } from '../types';
 import { deltaE, labToCss } from '../utils/colorMath';
 import { Button } from './ui/Button';
@@ -18,101 +18,78 @@ interface ColorMatchPanelProps {
   onReset: () => void;
 }
 
-function Swatch({ label, color, active, onClick, disabled, accent }: {
-  label: string; color: string; active: boolean; onClick: () => void; disabled?: boolean; accent: string;
+function Swatch({ label, color, active, onClick, disabled, dot }: {
+  label: string; color: string; active: boolean; onClick: () => void; disabled?: boolean; dot: string;
 }) {
   return (
     <button
       disabled={disabled}
       onClick={onClick}
-      className={`flex flex-1 flex-col items-center gap-1 rounded-md border p-2 text-[11px] transition-colors disabled:opacity-40 ${
-        active ? 'border-sky-500 bg-sky-500/10 text-sky-200' : 'border-white/10 bg-neutral-800/60 text-neutral-300 hover:border-white/25'
+      className={`flex flex-1 items-center gap-2 rounded-xl p-2 text-left text-xs transition-colors disabled:opacity-35 ${
+        active ? 'bg-sky-500/15 text-sky-200 ring-1 ring-inset ring-sky-400/40' : 'bg-white/[0.04] text-zinc-300 hover:bg-white/[0.07]'
       }`}
     >
-      <span
-        className="checker-bg h-9 w-full rounded border border-white/10"
-        style={{ boxShadow: `inset 0 0 0 100px ${color}` }}
-      />
-      <span className="flex items-center gap-1">
-        <Pipette size={11} className={accent} />
-        {label}
+      <span className="checker-bg h-8 w-8 shrink-0 rounded-lg ring-1 ring-white/10" style={{ boxShadow: `inset 0 0 0 100px ${color}` }} />
+      <span className="leading-tight">
+        <span className="flex items-center gap-1">
+          <Pipette size={11} className={dot} />
+          {label}
+        </span>
+        <span className="text-[10px] text-zinc-500">{active ? 'Toca la piel…' : 'Muestrear'}</span>
       </span>
     </button>
   );
 }
 
 /**
- * Igualación de piel: el usuario toma una muestra de piel del FONDO y otra del
- * ROSTRO; se calcula la transferencia de Reinhard en CIE Lab entre ambas.
+ * Igualación de piel: transferencia de Reinhard en CIE Lab entre la piel del
+ * rostro y la de la escena (automática con toda la zona, o con dos muestras).
  */
 export function ColorMatchPanel(p: ColorMatchPanelProps) {
   const m = p.match;
   const ready = !!(m.source && m.target);
   const dE = ready ? deltaE(m.source!, m.target!) : null;
   return (
-    <Section
-      title="Igualación de piel"
-      icon={<Palette size={13} />}
-      actions={
-        <button className="icon-btn" title="Quitar igualación" onClick={p.onReset}>
-          <RotateCcw size={13} />
-        </button>
-      }
-    >
-      <div className="flex items-center gap-1.5">
-        <Swatch
-          label="Piel fondo (I)"
-          color={labToCss(m.target)}
-          active={p.tool === 'pickBg'}
-          disabled={!p.hasBg}
-          onClick={() => p.onTool('pickBg')}
-          accent="text-amber-400"
-        />
-        <ArrowRight size={14} className="shrink-0 rotate-180 text-neutral-500" />
-        <Swatch
-          label="Piel rostro (O)"
-          color={labToCss(m.source)}
-          active={p.tool === 'pickFace'}
-          disabled={!p.hasFace}
-          onClick={() => p.onTool('pickFace')}
-          accent="text-violet-400"
-        />
-      </div>
-      <div className="flex items-center justify-between text-[11px]">
-        <span className="text-neutral-500">
-          {ready
-            ? `Modo: ${m.mode === 'global' ? 'Reinhard global' : 'muestras'}`
-            : 'Toma una muestra en cada foto (zonas iluminadas de mejilla o frente).'}
-        </span>
-        {dE !== null && (
-          <span className={`tabular-nums ${dE > 10 ? 'text-amber-400' : 'text-emerald-400'}`} title="Diferencia de color perceptual (CIE76)">
-            ΔE {dE.toFixed(1)}
-          </span>
+    <>
+      <Section
+        title="Tono de piel"
+        actions={
+          ready && (
+            <button className="icon-btn" title="Quitar igualación" onClick={p.onReset}>
+              <RotateCcw size={13} />
+            </button>
+          )
+        }
+      >
+        <Button variant="primary" className="w-full" icon={<Wand2 size={14} />} disabled={!p.hasFace || !p.hasBg} onClick={p.onGlobal}>
+          Igualar tono automáticamente
+        </Button>
+        {ready && (
+          <>
+            <div className="flex items-center justify-between text-xs">
+              <label className="flex items-center gap-2 text-zinc-300">
+                <input type="checkbox" className="h-4 w-4 accent-sky-500" checked={m.enabled} onChange={(e) => p.onChange({ ...m, enabled: e.target.checked })} />
+                Aplicar ({m.mode === 'global' ? 'automático' : 'muestras'})
+              </label>
+              {dE !== null && (
+                <span className={`tabular-nums ${dE > 10 ? 'text-amber-300' : 'text-emerald-300'}`} title="Diferencia de color perceptual antes de igualar (CIE76)">
+                  ΔE {dE.toFixed(1)}
+                </span>
+              )}
+            </div>
+            <Slider label="Intensidad" unit="%" value={m.strength} min={0} max={100} defaultValue={100} disabled={!m.enabled} onChange={(v) => p.onChange({ ...m, strength: v })} />
+          </>
         )}
-      </div>
-      <Slider label="Tamaño de muestra px" value={p.sampleRadius} min={2} max={40} defaultValue={8} onChange={p.onSampleRadius} />
-      <Button className="w-full" icon={<Wand2 size={14} />} disabled={!p.hasFace || !p.hasBg} onClick={p.onGlobal}>
-        Igualar automáticamente (toda la zona)
-      </Button>
-      <label className="flex items-center gap-2 text-xs text-neutral-300">
-        <input
-          type="checkbox"
-          className="accent-sky-500"
-          checked={m.enabled}
-          disabled={!ready}
-          onChange={(e) => p.onChange({ ...m, enabled: e.target.checked })}
-        />
-        Aplicar igualación
-      </label>
-      <Slider
-        label="Intensidad %"
-        value={m.strength}
-        min={0}
-        max={100}
-        defaultValue={100}
-        disabled={!ready || !m.enabled}
-        onChange={(v) => p.onChange({ ...m, strength: v })}
-      />
-    </Section>
+      </Section>
+      <Section title="Con muestras (más preciso)">
+        <div className="flex items-center gap-2">
+          <Swatch label="Rostro" color={labToCss(m.mode === 'patch' ? m.source : null)} active={p.tool === 'pickFace'} disabled={!p.hasFace} onClick={() => p.onTool('pickFace')} dot="text-violet-400" />
+          <ArrowLeft size={14} className="hidden shrink-0 text-zinc-600 sm:block" />
+          <Swatch label="Escena" color={labToCss(m.mode === 'patch' ? m.target : null)} active={p.tool === 'pickBg'} disabled={!p.hasBg} onClick={() => p.onTool('pickBg')} dot="text-amber-400" />
+        </div>
+        <Slider label="Tamaño de la muestra" unit="px" value={p.sampleRadius} min={2} max={40} defaultValue={8} onChange={p.onSampleRadius} />
+        <p className="text-xs leading-relaxed text-zinc-500">Toca una zona iluminada de mejilla o frente en el rostro y la misma zona en la escena.</p>
+      </Section>
+    </>
   );
 }

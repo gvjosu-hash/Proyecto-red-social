@@ -1,4 +1,4 @@
-import { Blend, RotateCcw, SlidersHorizontal, Sparkle } from 'lucide-react';
+import { RotateCcw } from 'lucide-react';
 import type { Adjustments, BlendMode } from '../types';
 import { DEFAULT_ADJUSTMENTS } from '../types';
 import { Section } from './ui/Section';
@@ -28,8 +28,7 @@ export function AdjustmentsPanel({ value: a, disabled, onChange }: AdjustmentsPa
   return (
     <>
       <Section
-        title="Ajustes del rostro"
-        icon={<SlidersHorizontal size={13} />}
+        title="Luz y color"
         actions={
           <button
             className="icon-btn"
@@ -42,25 +41,23 @@ export function AdjustmentsPanel({ value: a, disabled, onChange }: AdjustmentsPa
           </button>
         }
       >
-        <Slider label="Exposición EV" value={a.exposure} min={-2} max={2} step={0.01} defaultValue={0} disabled={disabled} onChange={set('exposure')} />
+        <Slider label="Exposición" unit="EV" value={a.exposure} min={-2} max={2} step={0.01} defaultValue={0} disabled={disabled} onChange={set('exposure')} />
         <Slider label="Brillo" value={a.brightness} min={-100} max={100} defaultValue={0} disabled={disabled} onChange={set('brightness')} />
         <Slider label="Contraste" value={a.contrast} min={-100} max={100} defaultValue={0} disabled={disabled} onChange={set('contrast')} />
-        <Slider label="Temperatura (frío ↔ cálido)" value={a.temperature} min={-100} max={100} defaultValue={0} track={TEMP_TRACK} disabled={disabled} onChange={set('temperature')} />
-        <Slider label="Tinte (verde ↔ magenta)" value={a.tint} min={-100} max={100} defaultValue={0} track={TINT_TRACK} disabled={disabled} onChange={set('tint')} />
+        <Slider label="Temperatura" value={a.temperature} min={-100} max={100} defaultValue={0} track={TEMP_TRACK} disabled={disabled} onChange={set('temperature')} />
+        <Slider label="Tinte" value={a.tint} min={-100} max={100} defaultValue={0} track={TINT_TRACK} disabled={disabled} onChange={set('tint')} />
         <Slider label="Saturación" value={a.saturation} min={-100} max={100} defaultValue={0} track={SAT_TRACK} disabled={disabled} onChange={set('saturation')} />
       </Section>
-      <Section title="Grano / ruido" icon={<Sparkle size={13} />}>
-        <Slider label="Cantidad" value={a.grain} min={0} max={100} defaultValue={0} disabled={disabled} onChange={set('grain')} />
-        <Slider label="Tamaño (px del fondo)" value={a.grainSize} min={1} max={4} step={0.1} defaultValue={1} disabled={disabled} onChange={set('grainSize')} />
-        <p className="text-[11px] leading-snug text-neutral-500">
-          Añade ruido de luminancia para igualar la textura de fotos antiguas, con poca luz o comprimidas.
-        </p>
+      <Section title="Textura">
+        <Slider label="Grano" value={a.grain} min={0} max={100} defaultValue={0} disabled={disabled} onChange={set('grain')} />
+        <Slider label="Tamaño del grano" unit="px" value={a.grainSize} min={1} max={4} step={0.1} defaultValue={1} disabled={disabled} onChange={set('grainSize')} />
+        <p className="text-xs leading-relaxed text-zinc-500">Imita el ruido de fotos antiguas, nocturnas o comprimidas.</p>
       </Section>
-      <Section title="Fusión" icon={<Blend size={13} />}>
-        <label className="block space-y-1 text-[11px] text-neutral-400">
+      <Section title="Fusión">
+        <label className="block space-y-1.5 text-xs text-zinc-400">
           <span>Modo de fusión</span>
           <select
-            className="w-full rounded-md border border-white/10 bg-neutral-800 px-2 py-1.5 text-xs text-neutral-200 outline-none"
+            className="w-full rounded-lg bg-white/[0.06] px-3 py-2 text-xs text-zinc-200 outline-none"
             value={a.blendMode}
             disabled={disabled}
             onChange={(e) => set('blendMode')(e.target.value as BlendMode)}
@@ -72,7 +69,7 @@ export function AdjustmentsPanel({ value: a, disabled, onChange }: AdjustmentsPa
             ))}
           </select>
         </label>
-        <Slider label="Opacidad %" value={a.opacity} min={0} max={100} defaultValue={100} disabled={disabled} onChange={set('opacity')} />
+        <Slider label="Opacidad" unit="%" value={a.opacity} min={0} max={100} defaultValue={100} disabled={disabled} onChange={set('opacity')} />
       </Section>
     </>
   );

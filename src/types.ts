@@ -79,10 +79,46 @@ export interface EditDoc {
 
 /** Puntos clave del rostro en coordenadas de la imagen donde se detectaron. */
 export interface FaceKeypoints {
+  /** ojo derecho del sujeto (a la izquierda en una foto frontal) */
   leftEye: Vec2;
   rightEye: Vec2;
+  nose: Vec2;
+  chin: Vec2;
+  forehead: Vec2;
   oval: Vec2[];
 }
+
+/** Pose e iluminación de una cara, para elegir la foto que mejor encaja. */
+export interface FaceAnalysis {
+  /** giro horizontal: <0 mira a un lado, >0 al otro (~ -0.6..0.6) */
+  yaw: number;
+  /** inclinación vertical (posición relativa de la nariz, ~0.3..0.7) */
+  pitch: number;
+  /** dirección de la luz: diferencia de luminancia entre mitades (-1..1) */
+  light: number;
+  /** luminancia media 0..1 */
+  luma: number;
+}
+
+export type DetectState = 'idle' | 'loading' | 'done' | 'error';
+
+/** Una de las fotos de rostro que ha subido el usuario. */
+export interface SourcePhoto {
+  id: string;
+  image: HTMLImageElement;
+  url: string;
+  name: string;
+  mask: MaskSettings;
+  keypoints: FaceKeypoints | null;
+  analysis: FaceAnalysis | null;
+  detect: DetectState;
+  /** coincidencia 0..100 con la cara del fondo (tras "elegir la mejor") */
+  score: number | null;
+  /** si encaja mejor volteada */
+  mirror: boolean;
+}
+
+export type PanelTab = 'photos' | 'mask' | 'skin' | 'adjust' | 'brush';
 
 export const DEFAULT_ADJUSTMENTS: Adjustments = {
   exposure: 0,

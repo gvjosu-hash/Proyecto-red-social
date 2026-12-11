@@ -9,9 +9,13 @@ import { DEG, bgToLayer, layerToBg, shapeBounds, traceShape } from './geometry';
 export interface FaceLayer {
   width: number;
   height: number;
-  /** esquina superior izquierda del recorte dentro de la imagen origen */
+  /** esquina superior izquierda del recorte dentro de la imagen origen (px origen) */
   offsetX: number;
   offsetY: number;
+  /** px de la capa por px de la foto origen (≤ 1: el recorte se reduce si es enorme) */
+  k: number;
+  /** foto de origen de la que sale esta capa */
+  sourceId: string;
   lab: Float32Array;
   mask: Float32Array;
   /** estadísticas Lab de toda la zona enmascarada (para Reinhard global) */
@@ -82,7 +86,12 @@ export function gaussianishBlur(data: Float32Array, w: number, h: number, radius
 // Construcción de la capa del rostro
 // ---------------------------------------------------------------------------
 
-export function buildFaceLayer(src: CanvasImageSource & { width: number; height: number }, settings: MaskSettings): FaceLayer | null {
+export function buildFaceLayer(
+  src: CanvasImageSource & { width: number; height: number },
+  settings: MaskSettings,
+  sourceId: string,
+  maxDim = 1400,
+): FaceLayer | null {
   const { shape, feather } = settings;
   const b = shapeBounds(shape);
   const pad = Math.ceil(feather) + 2;
@@ -90,20 +99,28 @@ export function buildFaceLayer(src: CanvasImageSource & { width: number; height:
   const y0 = Math.max(0, Math.floor(b.y0 - pad));
   const x1 = Math.min(src.width, Math.ceil(b.x1 + pad));
   const y1 = Math.min(src.height, Math.ceil(b.y1 + pad));
-  const w = x1 - x0;
-  const h = y1 - y0;
-  if (w < 4 || h < 4) return null;
+  const sw = x1 - x0;
+  const sh = y1 - y0;
+  if (sw < 4 || sh < 4) return null;
+  // Resolución de trabajo: las fotos de móvil pueden tener caras de 2000+ px;
+  // limitarlas mantiene los sliders fluidos sin pérdida visible (rara vez se
+  // pegan más grandes que eso en el fondo).
+  const k = Math.min(1, maxDim / Math.max(sw, sh));
+  const w = Math.max(4, Math.round(sw * k));
+  const h = Math.max(4, Math.round(sh * k));
 
   // Píxeles del recorte
   const pix = createCanvas(w, h);
   const pctx = get2d(pix, true);
-  pctx.drawImage(src, -x0, -y0);
+  pctx.imageSmoothingQuality = 'high';
+  pctx.drawImage(src, x0, y0, sw, sh, 0, 0, w, h);
   const rgba = pctx.getImageData(0, 0, w, h).data;
 
   // Máscara dura
   const mc = createCanvas(w, h);
   const mctx = get2d(mc, true);
   mctx.fillStyle = '#fff';
+  mctx.scale(k, k);
   traceShape(mctx, shape, x0, y0);
   mctx.fill();
   const mdata = mctx.getImageData(0, 0, w, h).data;
@@ -112,8 +129,9 @@ export function buildFaceLayer(src: CanvasImageSource & { width: number; height:
 
   // Difuminado hacia dentro: tras el blur el borde original queda en 0.5;
   // re-mapeamos [0.5, 1] -> [0, 1] para que no asome nada de fuera de la forma.
-  if (feather > 0.5) {
-    mask = gaussianishBlur(mask, w, h, feather / 2);
+  const f = feather * k;
+  if (f > 0.5) {
+    mask = gaussianishBlur(mask, w, h, f / 2);
     for (let i = 0; i < mask.length; i++) {
       const t = Math.min(1, Math.max(0, (mask[i] - 0.5) * 2));
       mask[i] = t * t * (3 - 2 * t); // smoothstep
@@ -121,7 +139,45 @@ export function buildFaceLayer(src: CanvasImageSource & { width: number; height:
   }
 
   const lab = rgbaToLab(rgba, w * h);
-  return { width: w, height: h, offsetX: x0, offsetY: y0, lab, mask, stats: labStats(lab, mask) };
+  return { width: w, height: h, offsetX: x0, offsetY: y0, k, sourceId, lab, mask, stats: labStats(lab, mask) };
+}
+
+/** Punto de la foto origen -> coordenadas de la capa centradas (como usa Transform). */
+export function sourceToLayer(layer: FaceLayer, p: Vec2): Vec2 {
+  return [(p[0] - layer.offsetX) * layer.k - layer.width / 2, (p[1] - layer.offsetY) * layer.k - layer.height / 2];
+}
+
+/** Píxel del recorte (no centrado) -> punto de la foto origen. */
+export function cropToSource(layer: FaceLayer, p: Vec2): Vec2 {
+  return [p[0] / layer.k + layer.offsetX, p[1] / layer.k + layer.offsetY];
+}
+
+/**
+ * Vuelca un borrador hecho para otra geometría de capa (misma foto origen) en
+ * uno nuevo, para no perder lo borrado al editar el recorte.
+ */
+export function remapEraser(
+  old: { canvas: HTMLCanvasElement; offsetX: number; offsetY: number; k: number },
+  layer: FaceLayer,
+): HTMLCanvasElement {
+  const er = createEraserCanvas(layer.width, layer.height);
+  const ctx = get2d(er, true);
+  const r = layer.k / old.k;
+  ctx.globalCompositeOperation = 'copy';
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(
+    old.canvas,
+    (old.offsetX - layer.offsetX) * layer.k,
+    (old.offsetY - layer.offsetY) * layer.k,
+    old.canvas.width * r,
+    old.canvas.height * r,
+  );
+  // lo que queda fuera del recorte antiguo es "no borrado"
+  ctx.globalCompositeOperation = 'destination-over';
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, layer.width, layer.height);
+  ctx.globalCompositeOperation = 'source-over';
+  return er;
 }
 
 /** Ejecuta el pipeline de color y deja el resultado RGBA en `target`. */

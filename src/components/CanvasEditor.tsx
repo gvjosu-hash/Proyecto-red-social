@@ -15,6 +15,8 @@ interface CanvasEditorProps {
   showOriginal: boolean;
   tool: Tool;
   brush: BrushSettings;
+  /** borrador en modo restaurar (Alt invierte) */
+  restoreMode?: boolean;
   sampleRadius: number;
   bgPoint: Vec2 | null;
   /** punto del rostro en coordenadas del recorte */
@@ -32,7 +34,8 @@ type Drag =
   | { kind: 'move'; start: Vec2; t0: Transform }
   | { kind: 'scale'; d0: number; t0: Transform }
   | { kind: 'rotate'; a0: number; t0: Transform }
-  | { kind: 'erase'; last: Vec2; restore: boolean };
+  | { kind: 'erase'; last: Vec2; restore: boolean }
+  | { kind: 'pinch'; d0: number; a0: number; c0: Vec2; t0: Transform };
 
 const CURSORS: Record<Tool, string> = {
   move: 'move',
@@ -50,6 +53,8 @@ export function CanvasEditor(props: CanvasEditorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<Drag | null>(null);
+  /** punteros activos (coordenadas del fondo) para gestos de dos dedos */
+  const pointers = useRef(new Map<number, Vec2>());
   const scaleRef = useRef(1);
   const [hover, setHover] = useState<Vec2 | null>(null);
   const [altDown, setAltDown] = useState(false);
@@ -118,11 +123,41 @@ export function CanvasEditor(props: CanvasEditorProps) {
     }
   };
 
+  const pinchStart = (): Drag | null => {
+    const pts = [...pointers.current.values()];
+    if (pts.length < 2) return null;
+    const [a, b] = pts;
+    return {
+      kind: 'pinch',
+      d0: Math.max(1, dist(a, b)),
+      a0: Math.atan2(b[1] - a[1], b[0] - a[0]),
+      c0: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2],
+      t0: t,
+    };
+  };
+
+  /** Cancela la acción de un dedo cuando empieza un gesto de dos. */
+  const cancelSingle = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (d?.kind === 'erase') props.onStrokeEnd();
+  };
+
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     const q = toBg(e);
     const s = scaleRef.current;
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    pointers.current.set(e.pointerId, q);
+    const touch = e.pointerType === 'touch';
+
+    // Segundo dedo con la herramienta Mover: escalar + rotar + mover a la vez
+    if (pointers.current.size === 2 && tool === 'move' && face) {
+      cancelSingle();
+      dragRef.current = pinchStart();
+      return;
+    }
+    if (pointers.current.size > 1) return;
 
     if (tool === 'pickBg') return props.onPickBg(q);
     if (tool === 'pickFace') {
@@ -131,13 +166,14 @@ export function CanvasEditor(props: CanvasEditorProps) {
     }
     if (!face) return;
     if (tool === 'eraser') {
-      dragRef.current = { kind: 'erase', last: q, restore: e.altKey };
-      eraseTo(q, e.altKey);
+      const restore = !!props.restoreMode !== e.altKey;
+      dragRef.current = { kind: 'erase', last: q, restore };
+      eraseTo(q, restore);
       return;
     }
     if (tool === 'move') {
       const h = handles(s);
-      const hit = 10 / s;
+      const hit = (touch ? 22 : 10) / s;
       if (dist(q, h.rot) < hit * 1.3) {
         dragRef.current = { kind: 'rotate', a0: Math.atan2(q[1] - t.y, q[0] - t.x), t0: t };
       } else if (h.corners.some((c) => dist(q, c) < hit)) {
@@ -150,10 +186,32 @@ export function CanvasEditor(props: CanvasEditorProps) {
 
   const onPointerMove = (e: React.PointerEvent) => {
     const q = toBg(e);
-    setHover(q);
+    if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, q);
+    if (e.pointerType !== 'touch' || dragRef.current?.kind === 'erase') setHover(q);
     const d = dragRef.current;
     if (!d) return;
     switch (d.kind) {
+      case 'pinch': {
+        const pts = [...pointers.current.values()];
+        if (pts.length < 2) return;
+        const [a, b] = pts;
+        const k = dist(a, b) / d.d0;
+        const da = Math.atan2(b[1] - a[1], b[0] - a[0]) - d.a0;
+        const c: Vec2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        // el centro del rostro gira y escala alrededor del centro del gesto
+        const ox = d.t0.x - d.c0[0];
+        const oy = d.t0.y - d.c0[1];
+        const cs = Math.cos(da);
+        const sn = Math.sin(da);
+        props.onTransform({
+          ...d.t0,
+          scale: Math.max(0.02, d.t0.scale * k),
+          rotation: d.t0.rotation + da / DEG,
+          x: c[0] + (cs * ox - sn * oy) * k,
+          y: c[1] + (sn * ox + cs * oy) * k,
+        });
+        break;
+      }
       case 'move':
         props.onTransform({ ...d.t0, x: d.t0.x + q[0] - d.start[0], y: d.t0.y + q[1] - d.start[1] });
         break;
@@ -176,9 +234,18 @@ export function CanvasEditor(props: CanvasEditorProps) {
     }
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent) => {
+    pointers.current.delete(e.pointerId);
     const d = dragRef.current;
+    if (d?.kind === 'pinch') {
+      // al levantar un dedo, el otro sigue moviendo el rostro sin saltos
+      const rest = [...pointers.current.values()][0];
+      dragRef.current = rest ? { kind: 'move', start: rest, t0: t } : null;
+      if (!rest) props.onTransformEnd();
+      return;
+    }
     dragRef.current = null;
+    if (e.pointerType === 'touch') setHover(null);
     if (!d) return;
     if (d.kind === 'erase') props.onStrokeEnd();
     else props.onTransformEnd();
@@ -205,7 +272,18 @@ export function CanvasEditor(props: CanvasEditorProps) {
   });
 
   return (
-    <Viewport width={W} height={H} fitKey={props.bgKey} cursor={CURSORS[tool]}>
+    <Viewport
+      width={W}
+      height={H}
+      fitKey={props.bgKey}
+      cursor={CURSORS[tool]}
+      pinchView={tool !== 'move' || !face}
+      onViewGesture={() => {
+        cancelSingle();
+        pointers.current.clear();
+        setHover(null);
+      }}
+    >
       {(s) => {
         scaleRef.current = s;
         const sw = 1 / s; // 1 px de pantalla en coordenadas del fondo
@@ -222,7 +300,7 @@ export function CanvasEditor(props: CanvasEditorProps) {
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerUp}
-              onPointerLeave={() => setHover(null)}
+              onPointerLeave={(e) => e.pointerType !== 'touch' && setHover(null)}
             >
               <svg className="pointer-events-none absolute inset-0 h-full w-full" viewBox={`0 0 ${W} ${H}`}>
                 {h && tool === 'move' && !props.showOriginal && (
@@ -235,14 +313,15 @@ export function CanvasEditor(props: CanvasEditorProps) {
                       strokeDasharray={`${4 * sw} ${3 * sw}`}
                     />
                     <line x1={h.top[0]} y1={h.top[1]} x2={h.rot[0]} y2={h.rot[1]} stroke="#38bdf8" strokeWidth={sw} />
-                    <circle cx={h.rot[0]} cy={h.rot[1]} r={5 * sw} fill="#0ea5e9" stroke="#fff" strokeWidth={sw} />
+                    <circle cx={h.rot[0]} cy={h.rot[1]} r={6 * sw} fill="#0ea5e9" stroke="#fff" strokeWidth={sw} />
                     {h.corners.map((c, i) => (
                       <rect
                         key={i}
-                        x={c[0] - 4 * sw}
-                        y={c[1] - 4 * sw}
-                        width={8 * sw}
-                        height={8 * sw}
+                        x={c[0] - 5 * sw}
+                        y={c[1] - 5 * sw}
+                        width={10 * sw}
+                        height={10 * sw}
+                        rx={2 * sw}
                         fill="#fff"
                         stroke="#0ea5e9"
                         strokeWidth={sw}
@@ -261,7 +340,7 @@ export function CanvasEditor(props: CanvasEditorProps) {
                 {hover && tool === 'eraser' && (
                   <>
                     <circle cx={hover[0]} cy={hover[1]} r={(brush.size / 2) * sw} fill="none" stroke="#000" strokeOpacity={0.6} strokeWidth={2 * sw} />
-                    <circle cx={hover[0]} cy={hover[1]} r={(brush.size / 2) * sw} fill="none" stroke={altDown ? '#4ade80' : '#fff'} strokeWidth={sw} />
+                    <circle cx={hover[0]} cy={hover[1]} r={(brush.size / 2) * sw} fill="none" stroke={altDown !== !!props.restoreMode ? '#4ade80' : '#fff'} strokeWidth={sw} />
                     <circle
                       cx={hover[0]}
                       cy={hover[1]}

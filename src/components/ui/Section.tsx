@@ -1,30 +1,24 @@
-import { useState, type ReactNode } from 'react';
-import { ChevronDown } from 'lucide-react';
+import type { ReactNode } from 'react';
 
 interface SectionProps {
   title: string;
   icon?: ReactNode;
   children: ReactNode;
-  defaultOpen?: boolean;
   actions?: ReactNode;
 }
 
-export function Section({ title, icon, children, defaultOpen = true, actions }: SectionProps) {
-  const [open, setOpen] = useState(defaultOpen);
+/** Grupo de controles con título discreto (sin acordeones: interfaz más limpia). */
+export function Section({ title, icon, children, actions }: SectionProps) {
   return (
-    <section className="border-b border-white/5">
-      <div className="flex items-center justify-between px-3 py-2">
-        <button
-          className="flex flex-1 items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-300 hover:text-white"
-          onClick={() => setOpen((o) => !o)}
-        >
-          <ChevronDown size={13} className={`transition-transform ${open ? '' : '-rotate-90'}`} />
+    <section className="space-y-3 px-4 py-4 [&+&]:border-t [&+&]:border-white/[0.04]">
+      <div className="flex items-center justify-between">
+        <h3 className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-zinc-500">
           {icon}
           {title}
-        </button>
+        </h3>
         {actions}
       </div>
-      {open && <div className="space-y-3 px-3 pb-3">{children}</div>}
+      {children}
     </section>
   );
 }

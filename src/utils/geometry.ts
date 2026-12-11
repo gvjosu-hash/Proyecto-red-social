@@ -74,3 +74,33 @@ export function scalePolygon(points: Vec2[], factor: number): Vec2[] {
 export function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
+
+/**
+ * Transformación de semejanza (escala + rotación + traslación, con espejo
+ * opcional) que lleva dos puntos de la capa (a1, a2; coordenadas centradas)
+ * a dos puntos del fondo (b1, b2). Se usa para alinear por los ojos.
+ */
+export function alignTwoPoints(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2, flipX: boolean): Transform {
+  const f = (p: Vec2): Vec2 => (flipX ? [-p[0], p[1]] : p);
+  const fa1 = f(a1);
+  const fa2 = f(a2);
+  const u: Vec2 = [fa2[0] - fa1[0], fa2[1] - fa1[1]];
+  const v: Vec2 = [b2[0] - b1[0], b2[1] - b1[1]];
+  const scale = Math.hypot(v[0], v[1]) / Math.max(1e-6, Math.hypot(u[0], u[1]));
+  const rotation = (Math.atan2(v[1], v[0]) - Math.atan2(u[1], u[0])) / DEG;
+  const base: Transform = { x: 0, y: 0, scale, rotation: ((((rotation + 180) % 360) + 360) % 360) - 180, flipX };
+  const midA: Vec2 = [(a1[0] + a2[0]) / 2, (a1[1] + a2[1]) / 2];
+  const midB: Vec2 = [(b1[0] + b2[0]) / 2, (b1[1] + b2[1]) / 2];
+  const off = layerToBg(base, midA);
+  return { ...base, x: midB[0] - off[0], y: midB[1] - off[1] };
+}
+
+export function pointInPolygon(pts: Vec2[], p: Vec2): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i];
+    const [xj, yj] = pts[j];
+    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}

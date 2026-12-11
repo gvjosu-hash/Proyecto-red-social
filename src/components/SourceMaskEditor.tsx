@@ -32,6 +32,8 @@ export function SourceMaskEditor({ src, srcKey, shape, feather, onChange }: Sour
   /** lazo en construcción (clic a clic o a mano alzada) */
   const [lasso, setLasso] = useState<Vec2[] | null>(null);
   const [hover, setHover] = useState<Vec2 | null>(null);
+  /** momento en que se añadió el último punto del lazo (para deshacerlo si era el 1er dedo de un pellizco) */
+  const lastAdd = useRef(0);
 
   const view = draft ?? shape;
 
@@ -88,7 +90,7 @@ export function SourceMaskEditor({ src, srcKey, shape, feather, onChange }: Sour
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     const p = toImg(e);
     const s = scaleRef.current;
-    const hit = 9 / s;
+    const hit = (e.pointerType === 'touch' ? 22 : 9) / s;
 
     // Lazo clic a clic en curso
     if (lasso) {
@@ -97,6 +99,7 @@ export function SourceMaskEditor({ src, srcKey, shape, feather, onChange }: Sour
         setLasso(null);
       } else {
         setLasso([...lasso, p]);
+        lastAdd.current = performance.now();
       }
       return;
     }
@@ -124,13 +127,22 @@ export function SourceMaskEditor({ src, srcKey, shape, feather, onChange }: Sour
       dragRef.current = { kind: 'poly-move', start: p, pts0: shape.points };
     } else {
       setLasso([p]);
+      lastAdd.current = performance.now();
       dragRef.current = { kind: 'lasso', moved: false };
     }
   };
 
+  const onViewGesture = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    setDraft(null);
+    if (d?.kind === 'lasso') setLasso(null);
+    else if (lasso && performance.now() - lastAdd.current < 400) setLasso(lasso.length > 1 ? lasso.slice(0, -1) : null);
+  };
+
   const onPointerMove = (e: React.PointerEvent) => {
     const p = toImg(e);
-    setHover(p);
+    if (e.pointerType !== 'touch' || lasso) setHover(p);
     const d = dragRef.current;
     if (!d) return;
     const s = scaleRef.current;
@@ -200,7 +212,7 @@ export function SourceMaskEditor({ src, srcKey, shape, feather, onChange }: Sour
   };
 
   return (
-    <Viewport width={W} height={H} fitKey={srcKey} cursor="crosshair">
+    <Viewport width={W} height={H} fitKey={srcKey} cursor="crosshair" onViewGesture={onViewGesture}>
       {(s) => {
         scaleRef.current = s;
         const sw = 1 / s;
@@ -254,9 +266,9 @@ export function SourceMaskEditor({ src, srcKey, shape, feather, onChange }: Sour
                 {eh && view.kind === 'ellipse' && !lasso && (
                   <g>
                     <line x1={eh.top[0]} y1={eh.top[1]} x2={eh.rot[0]} y2={eh.rot[1]} stroke="#38bdf8" strokeWidth={sw} />
-                    <circle cx={eh.rot[0]} cy={eh.rot[1]} r={5 * sw} fill="#0ea5e9" stroke="#fff" strokeWidth={sw} />
+                    <circle cx={eh.rot[0]} cy={eh.rot[1]} r={6 * sw} fill="#0ea5e9" stroke="#fff" strokeWidth={sw} />
                     {[eh.rx, eh.ry].map((h, i) => (
-                      <rect key={i} x={h[0] - 4 * sw} y={h[1] - 4 * sw} width={8 * sw} height={8 * sw} fill="#fff" stroke="#0ea5e9" strokeWidth={sw} />
+                      <rect key={i} x={h[0] - 5 * sw} y={h[1] - 5 * sw} width={10 * sw} height={10 * sw} rx={2 * sw} fill="#fff" stroke="#0ea5e9" strokeWidth={sw} />
                     ))}
                     <circle cx={view.cx} cy={view.cy} r={3 * sw} fill="#38bdf8" />
                   </g>

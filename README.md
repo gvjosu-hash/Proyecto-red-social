@@ -18,19 +18,29 @@ el CDN de Google. Si el detector no se puede cargar, la app sigue funcionando co
 
 ## Flujo
 
-1. **Capas:** sube el *Fondo* (escena destino; define la resolución de exportación) y el *Rostro*.
-2. **Recorte (M):** se detecta el contorno facial automáticamente (478 puntos de MediaPipe).
-   Ajusta el margen, o usa **Óvalo** / **Lazo** (a mano alzada o punto a punto, vértices editables) y el **difuminado**.
-3. **Transformación (V):** arrastra, escala con las esquinas o la rueda, rota con el tirador,
-   **Espejo (H)**. *Auto-alinear* busca la cara del fondo más cercana y alinea por los ojos.
-4. **Igualación de piel:** cuentagotas en la piel del fondo (I) y del rostro (O) → transferencia de
-   Reinhard en CIE Lab con intensidad regulable; o *Igualar automáticamente* con las estadísticas de toda la zona.
-5. **Ajustes finos:** exposición, brillo, contraste, temperatura, tinte, saturación, grano (cantidad/tamaño),
-   modo de fusión (Normal, Luminosidad, Luz suave, Color, Superponer, Multiplicar) y opacidad.
-6. **Borrador suave (E):** tamaño/dureza/flujo, `Alt` restaura, `[` `]` cambian el tamaño.
-7. **Antes/Después:** mantén pulsado el botón o la tecla `\`. **Descargar** en PNG o JPG a resolución original.
+1. **Escena + tus fotos:** elige la foto destino y **una o varias fotos tuyas** (distintos ángulos y luces).
+2. **Automático:** cada foto se analiza (contorno facial, giro/inclinación de la cabeza y dirección de la luz).
+   FaceBlend busca la cara de la escena (también en fotos de grupo), **elige la foto que mejor encaja**
+   (mostrando un % de coincidencia y volteándola si encaja mejor), la **alinea por los ojos** e **iguala el tono de piel**.
+3. **Ajuste fino** con pestañas:
+   - **Fotos:** cambiar de foto (mantiene la alineación), "Elegir la foto que mejor encaja", tamaño, giro, espejo.
+   - **Recorte:** detección automática, margen, óvalo o lazo y difuminado del borde.
+   - **Piel:** igualación automática (Reinhard en CIE Lab) o con dos muestras de cuentagotas; intensidad.
+   - **Ajustes:** exposición, brillo, contraste, temperatura, tinte, saturación, grano, modo de fusión y opacidad.
+   - **Borrador:** borrar/restaurar bordes con tamaño, dureza y flujo.
+4. **Comparar** (mantener pulsado) y **Guardar** en JPG/PNG a resolución original, o **Compartir** (Android).
 
-Deshacer/rehacer: `Ctrl+Z` / `Ctrl+Shift+Z` o `Ctrl+Y`. Zoom: `Ctrl+rueda`; desplazar: `Espacio+arrastrar`.
+### En el móvil (Android)
+
+- Panel de pestañas en la parte inferior, plegable para ver la foto a pantalla completa.
+- Un dedo mueve el rostro; **dos dedos lo escalan y giran a la vez**. En las demás herramientas, dos dedos hacen zoom y desplazan la vista.
+- Es una **PWA instalable**: en Chrome, menú ⋮ → *Instalar aplicación* / *Añadir a pantalla de inicio*. Funciona sin conexión.
+- Las fotos grandes de móvil se procesan a una resolución de trabajo limitada para que los sliders vayan fluidos; la exportación mantiene la resolución de la escena.
+
+### Escritorio
+
+Atajos: `V` mover · `M` recorte · `E` borrador · `I`/`O` muestras de piel · `H` espejo · `\` comparar ·
+`Ctrl+Z`/`Ctrl+Y` deshacer/rehacer · `Ctrl+rueda` zoom · `Espacio+arrastrar` desplazar · flechas, `+`/`−`, `,`/`.` ajuste fino.
 
 ## Arquitectura
 
@@ -42,17 +52,22 @@ src/
     CanvasEditor.tsx          composición fondo + rostro, tiradores, borrador, cuentagotas
     SourceMaskEditor.tsx      edición de la máscara sobre la foto origen
     Viewport.tsx              zoom / desplazamiento
-    Toolbar.tsx, TopBar.tsx   herramientas, deshacer, antes/después, exportar
+    Toolbar.tsx, TopBar.tsx   herramientas, deshacer, comparar, guardar/compartir
+    PanelTabs.tsx             pestañas (arriba en escritorio, barra inferior en móvil)
+    PhotosPanel.tsx           escena, galería de tus fotos, posición
     ColorMatchPanel.tsx       igualación de piel
     AdjustmentsPanel.tsx      ajustes, grano, fusión
-    MaskPanel.tsx, LayersPanel.tsx, BrushPanel.tsx, ui/*
+    MaskPanel.tsx, BrushPanel.tsx, ui/*
   utils/
     colorMath.ts              sRGB ↔ lineal ↔ XYZ ↔ Lab, estadísticas, Reinhard, pipeline por píxel, grano
     imageProcessing.ts        máscara + feather (box blur ×3), capa del rostro, borrador, composición, export
     geometry.ts               transformaciones capa ↔ fondo
-    faceDetection.ts          MediaPipe (carga diferida, detección en región ampliada para caras pequeñas)
+    faceDetection.ts          MediaPipe (carga diferida, búsqueda por mosaico para caras pequeñas),
+                              análisis de pose/luz y puntuación de coincidencia entre fotos
     imageLoader.ts            carga local vía object URL (sin CORS / canvas "tainted")
   hooks/useHistory.ts         pila de deshacer/rehacer
+  hooks/useMediaQuery.ts      diseño móvil / escritorio
+public/manifest.webmanifest, sw.js, icons/   PWA instalable y sin conexión
 ```
 
 **Pipeline:** la máscara se convierte una sola vez en una capa (`FaceLayer`: Lab precalculado + alfa difuminado).
