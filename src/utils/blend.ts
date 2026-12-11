@@ -97,6 +97,33 @@ function align(face: HTMLCanvasElement, bg: CanvasImageSource, t: Transform, ove
 
 const luma = (d: Uint8ClampedArray, o: number) => 0.299 * d[o] + 0.587 * d[o + 1] + 0.114 * d[o + 2];
 
+/**
+ * Parecido de color con la piel de referencia (0..1), en el plano Cb/Cr: así
+ * el fondo, la ropa o el pelo con la misma luminosidad que la piel no cuentan.
+ */
+export function skinChroma(r: number, g: number, b: number, ref: [number, number], sigma = 9): number {
+  const cb = -0.1687 * r - 0.3313 * g + 0.5 * b;
+  const cr = 0.5 * r - 0.4187 * g - 0.0813 * b;
+  const d2 = (cb - ref[0]) ** 2 + (cr - ref[1]) ** 2;
+  // la piel siempre es más roja que azul
+  const gate = Math.min(1, Math.max(0, (cr - cb + 4) / 10));
+  return Math.exp(-d2 / (2 * sigma * sigma)) * gate;
+}
+
+/** Cb/Cr medianos de los píxeles con peso. */
+export function chromaRef(d: Uint8ClampedArray, wt: Float32Array): [number, number] | null {
+  const cb = new Float32Array(wt.length);
+  const cr = new Float32Array(wt.length);
+  for (let i = 0; i < wt.length; i++) {
+    const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2];
+    cb[i] = 128 + (-0.1687 * r - 0.3313 * g + 0.5 * b);
+    cr[i] = 128 + (0.5 * r - 0.4187 * g - 0.0813 * b);
+  }
+  const a = weightedMedian(cb, wt);
+  const c = weightedMedian(cr, wt);
+  return a == null || c == null ? null : [a - 128, c - 128];
+}
+
 /** Mediana ponderada de valores 0..255 (histograma). */
 export function weightedMedian(values: Float32Array, weights: Float32Array): number | null {
   const hist = new Float64Array(256);
@@ -176,6 +203,13 @@ export function computeBlendField(
         wf[i] = innerF[i] * skinLike(Lf[i] / skinF);
         ws[i] = innerS[i] * skinLike(Ls[i] / skinS);
       }
+      // y además con color de piel (fuera fondo, ropa o pelo de brillo parecido)
+      const refCf = chromaRef(F, wf);
+      const refCs = chromaRef(B, ws);
+      for (let i = 0; i < n; i++) {
+        if (refCf && wf[i] > 0) wf[i] *= skinChroma(F[i * 4], F[i * 4 + 1], F[i * 4 + 2], refCf, 12);
+        if (refCs && ws[i] > 0) ws[i] *= skinChroma(B[i * 4], B[i * 4 + 1], B[i * 4 + 2], refCs, 12);
+      }
       // radio ≈ 4 % del recorte: capta la sombra de la nariz, el lado iluminado o
       // un rubor, pero no los poros ni las arrugas
       const r = Math.max(2, Math.round(Math.max(w, h) * 0.04));
@@ -252,7 +286,7 @@ export function computeBlendField(
     const cb = bl[3][i] - bl[0][i] - (fl[3][i] - fl[0][i]);
     // si la escena allí no es piel comparable (pelo, fondo, gafas, ropa), no
     // se usa como contorno: se interpola desde los vecinos
-    if (Math.abs(dl) > 0.6 || Math.abs(cr) + Math.abs(cg) + Math.abs(cb) > 55) continue;
+    if (Math.abs(dl) > 0.6 || Math.abs(cr) + Math.abs(cg) + Math.abs(cb) > 36) continue;
     known[i] = 1;
     vals[0][i] = dl;
     vals[1][i] = cr;

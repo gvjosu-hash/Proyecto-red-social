@@ -1,6 +1,6 @@
 import type { FaceKeypoints, Transform, Vec2 } from '../types';
 import { labStats, rgbaToLab } from './colorMath';
-import { membrane, normalizedBlur, skinLike, weightedMedian } from './blend';
+import { chromaRef, membrane, normalizedBlur, skinChroma, skinLike, weightedMedian } from './blend';
 import { createCanvas, gaussianishBlur, get2d, type FaceLayer } from './imageProcessing';
 import type { PlacedMask } from './segmentation';
 import { affine, delaunay } from './warp';
@@ -650,6 +650,7 @@ export function renderModel(
   maxDim = 1200,
   fidelity = 0.6,
   scene?: CanvasImageSource,
+  occlusion?: PlacedMask | null,
 ): ModelRender | null {
   if (sceneKp.points.length < N || !sceneKp.z || sceneKp.z.length < N) return null;
   const tp = targetPoints(model, sceneKp, fidelity);
@@ -699,7 +700,7 @@ export function renderModel(
   ctx.globalCompositeOperation = 'source-over';
   if (scene) {
     const eyeMask = polyMask(cw, ch, [EYE_R, EYE_L].map((poly) => poly.map((i) => d[i])), Math.max(0.5, cw * 0.002));
-    colorize(ctx, cw, ch, scene, sceneKp, x0, y0, rw, rh, eyeMask);
+    colorize(ctx, cw, ch, scene, sceneKp, x0, y0, rw, rh, eyeMask, occlusion ?? null);
   }
   const ovalX = FACE_OVAL.map((i) => d[i][0]);
   return { canvas, x0, y0, k, faceWidth: Math.max(...ovalX) - Math.min(...ovalX) };
@@ -723,6 +724,7 @@ function colorize(
   rw: number,
   rh: number,
   keepColor: Float32Array,
+  occlusion: PlacedMask | null,
 ) {
   // color de la piel de la escena en una rejilla pequeña alineada con el lienzo
   const q = Math.min(1, 160 / Math.max(rw, rh));
@@ -736,16 +738,28 @@ function colorize(
   const g = (i: number): Vec2 => [(kp.points[i][0] - x0) * q, (kp.points[i][1] - y0) * q];
   const area = polyMask(gw, gh, [LIPS, EYE_R, EYE_L, BROW_R, BROW_L].map((poly) => poly.map(g)), 0, FACE_OVAL.map(g));
   const n = gw * gh;
+  // fuera lo que la segmentación marca como pelo o fondo
+  if (occlusion) {
+    const oc = createCanvas(gw, gh);
+    const octx = get2d(oc, true);
+    octx.drawImage(occlusion.canvas, (occlusion.x - x0) * q, (occlusion.y - y0) * q, occlusion.w * q, occlusion.h * q);
+    const od = octx.getImageData(0, 0, gw, gh).data;
+    for (let i = 0; i < n; i++) area[i] *= 1 - od[i * 4 + 3] / 255;
+  }
   const L = new Float32Array(n);
   for (let i = 0; i < n; i++) L[i] = 0.299 * sp[i * 4] + 0.587 * sp[i * 4 + 1] + 0.114 * sp[i * 4 + 2];
   const med = weightedMedian(L, area);
   if (!med || med < 12) return;
   const wt = new Float32Array(n);
   let maxW = 0;
-  for (let i = 0; i < n; i++) {
-    wt[i] = area[i] * skinLike(L[i] / med);
-    maxW = Math.max(maxW, wt[i]);
+  for (let i = 0; i < n; i++) wt[i] = area[i] * skinLike(L[i] / med);
+  // solo lo que tiene color de piel (dos pasadas: la referencia se afina)
+  for (let pass = 0; pass < 2; pass++) {
+    const ref = chromaRef(sp, wt);
+    if (!ref) break;
+    for (let i = 0; i < n; i++) wt[i] = area[i] * skinLike(L[i] / med) * skinChroma(sp[i * 4], sp[i * 4 + 1], sp[i * 4 + 2], ref, pass ? 8 : 14);
   }
+  for (let i = 0; i < n; i++) maxW = Math.max(maxW, wt[i]);
   if (maxW <= 0) return;
   const mean = [0, 0, 0, 0];
   let sw = 0;

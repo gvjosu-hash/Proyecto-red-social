@@ -443,7 +443,7 @@ export default function App() {
   useEffect(() => {
     if (!modelActive || !faceModel || !sceneFace || !bg) return;
     const id = window.setTimeout(() => {
-      const r = renderModel(faceModel, sceneFace, bg.image.naturalWidth, bg.image.naturalHeight, maxLayerDim, modelFidelity / 100, bg.image);
+      const r = renderModel(faceModel, sceneFace, bg.image.naturalWidth, bg.image.naturalHeight, maxLayerDim, modelFidelity / 100, bg.image, sceneOcclusion);
       if (!r) {
         notify('No se pudo aplicar el modelo a esta cara.');
         return;
@@ -451,7 +451,7 @@ export default function App() {
       setLayer(modelLayer(r));
     }, 120);
     return () => clearTimeout(id);
-  }, [modelActive, faceModel, sceneFace, bg, maxLayerDim, notify, modelFidelity]);
+  }, [modelActive, faceModel, sceneFace, bg, maxLayerDim, notify, modelFidelity, sceneOcclusion]);
 
   useEffect(() => {
     if (modelActive) return;
@@ -495,14 +495,12 @@ export default function App() {
     eraserRef.current = er;
 
     if (layer.place) {
-      // capa del modelo 3D: ya está en su sitio exacto; igualar el tono con la cara original
+      // capa del modelo 3D: ya está en su sitio exacto y ya trae el color de la
+      // piel de la escena. Sin igualación global: el promedio de toda la zona
+      // incluye pelo, gafas, barba o fondo y teñiría la cara.
       needsPlacementRef.current = false;
       const t = layer.place;
-      let match = { ...DEFAULT_MATCH };
-      if (bgCtxRef.current && layer.stats) {
-        const target = footprintStats(bgCtxRef.current, layer, t);
-        if (target) match = { ...DEFAULT_MATCH, mode: 'global', enabled: true, strength: AUTO_MATCH_STRENGTH, source: layer.stats, target };
-      }
+      const match = { ...DEFAULT_MATCH, enabled: false };
       const next = { ...docRef.current, transform: t, match };
       setDoc(next);
       historyReset({ doc: next, eraser: null });
