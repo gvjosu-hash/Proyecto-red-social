@@ -115,11 +115,12 @@ async function detectAll(image: Source): Promise<FaceKeypoints[]> {
       forehead: P(FOREHEAD),
       oval: FACE_OVAL.map(P),
       points: pts.map((_, i) => P(i)),
+      z: pts.map((p) => p.z * W),
     };
   });
 }
 
-function mapKeypoints(k: FaceKeypoints, f: (p: Vec2) => Vec2): FaceKeypoints {
+function mapKeypoints(k: FaceKeypoints, f: (p: Vec2) => Vec2, zScale = 1): FaceKeypoints {
   return {
     leftEye: f(k.leftEye),
     rightEye: f(k.rightEye),
@@ -128,6 +129,7 @@ function mapKeypoints(k: FaceKeypoints, f: (p: Vec2) => Vec2): FaceKeypoints {
     forehead: f(k.forehead),
     oval: k.oval.map(f),
     points: k.points.map(f),
+    z: k.z.map((v) => v * zScale),
   };
 }
 
@@ -154,7 +156,7 @@ async function detectInRegion(image: HTMLImageElement, [x, y, w, h]: number[], t
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(image, x, y, w, h, 0, 0, c.width, c.height);
   const map = (p: Vec2): Vec2 => [x + p[0] / k, y + p[1] / k];
-  return (await detectAll(c)).map((f) => mapKeypoints(f, map));
+  return (await detectAll(c)).map((f) => mapKeypoints(f, map, 1 / k));
 }
 
 /**

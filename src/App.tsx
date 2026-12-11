@@ -28,6 +28,8 @@ import { TabBar } from './components/PanelTabs';
 import { ShapePanel } from './components/ShapePanel';
 import { computeWarpMesh, renderWarp, type WarpMesh } from './utils/warp';
 import { applyBlend, computeBlendField, estimateSceneBlur, type BlendField } from './utils/blend';
+import { buildFaceModel, modelLayer, renderModel, type FaceModel } from './utils/faceModel';
+import { ModelCard, type ModelState } from './components/ModelCard';
 import { buildKeepMask, buildSceneHairOverlay, buildSceneOcclusion, headRegion, segmentRegion, type SegMask } from './utils/segmentation';
 import { useHistory, type HistoryEntry } from './hooks/useHistory';
 import { useMediaQuery } from './hooks/useMediaQuery';
@@ -132,6 +134,11 @@ export default function App() {
   const [detectingScene, setDetectingScene] = useState(false);
   const [sceneSeg, setSceneSeg] = useState<SegMask | null>(null);
   const [precision, setPrecision] = useState<PrecisionSettings>({ hair: true, background: true, sceneHair: true });
+  /** modelo 3D de tu cara construido a partir de todas tus fotos */
+  const [faceModel, setFaceModel] = useState<FaceModel | null>(null);
+  const [modelState, setModelState] = useState<ModelState>('idle');
+  const [modelProgress, setModelProgress] = useState<[number, number] | null>(null);
+  const [useModel, setUseModel] = useState(true);
 
   const active = sources.find((s) => s.id === activeId) ?? null;
 
@@ -213,11 +220,12 @@ export default function App() {
       bgCtxRef.current = ctx;
       setBg(img);
       setSceneFace(null);
+      erasersRef.current.delete('model');
       if (tool === 'mask') setTool('move');
       needsPlacementRef.current = true;
       autoComposeRef.current = true;
       setDoc((d) => ({ ...d, match: DEFAULT_MATCH }));
-      if (!sourcesRef.current.length) notify('Escena lista. Ahora añade una o varias fotos tuyas.');
+      if (!sourcesRef.current.length) notify('Escena lista. Ahora añade varias fotos tuyas.');
     } catch (e) {
       notify((e as Error).message);
     }
@@ -352,13 +360,102 @@ export default function App() {
 
   // ------------------------------------------------------ capa del rostro
   const maxLayerDim = isMobile ? 1024 : 1400;
+  // -------------------------------------------------------- modelo 3D
+  const analyzing = sources.some((s) => s.detect === 'loading' || s.segState === 'loading');
+  const modelSig =
+    sources
+      .filter((s) => s.keypoints)
+      .map((s) => `${s.id}:${s.seg ? 1 : 0}`)
+      .join('|') + `|${precision.hair}${precision.background}`;
   useEffect(() => {
+    if (!useModel) return;
+    if (!sourcesRef.current.length) {
+      setFaceModel(null);
+      setModelState('idle');
+      return;
+    }
+    setModelState('building');
+    if (analyzing) return;
+    const usable = sourcesRef.current.filter((s) => s.keypoints);
+    if (!usable.length) {
+      setFaceModel(null);
+      setModelState('error');
+      return;
+    }
+    let cancelled = false;
+    const id = window.setTimeout(async () => {
+      try {
+        const photos = usable.map((s) => ({
+          image: s.image,
+          kp: s.keypoints!,
+          keep:
+            s.seg && (precision.hair || precision.background)
+              ? // sin el filtro de mechones: en el modelo borraría parte de las cejas
+                buildKeepMask(s.seg, s.keypoints!, { hair: precision.hair, background: precision.background })
+              : null,
+        }));
+        const m = await buildFaceModel(photos, {
+          size: isMobile ? 768 : 1024,
+          onProgress: (d, t) => !cancelled && setModelProgress([d, t]),
+        });
+        if (cancelled) return;
+        setFaceModel(m);
+        setModelState(m ? 'ready' : 'error');
+        if (m) notify(bgRef.current ? 'Modelo de tu cara listo: aplicándolo a la escena…' : 'Modelo de tu cara listo. Ahora elige la escena.');
+      } catch (e) {
+        console.warn(e);
+        if (!cancelled) setModelState('error');
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(id);
+    };
+  }, [useModel, modelSig, analyzing, isMobile, notify, precision.hair, precision.background]);
+
+  const modelActive = useModel && modelState === 'ready' && !!faceModel && !!sceneFace && !!bg && (sceneFace.z?.length ?? 0) >= 468;
+
+  // Cara de la escena (en 3D) para aplicar el modelo
+  useEffect(() => {
+    if (!useModel || modelState !== 'ready' || !bg || sceneFace) return;
+    let cancelled = false;
+    setBusy('compose');
+    detectSceneFace(bg.image)
+      .then((kp) => {
+        if (cancelled) return;
+        if (kp) setSceneFace(kp);
+        else notify('No encontré una cara en la escena. Desactiva el modelo 3D para colocar tu foto a mano.');
+      })
+      .catch((e) => {
+        console.warn(e);
+        if (!cancelled) notify('El detector facial no está disponible.');
+      })
+      .finally(() => !cancelled && setBusy(null));
+    return () => {
+      cancelled = true;
+      setBusy(null);
+    };
+  }, [useModel, modelState, bg, sceneFace, notify]);
+
+  // Capa desde el modelo: tu cara envuelta sobre la geometría de la cara de la escena
+  useEffect(() => {
+    if (!modelActive || !faceModel || !sceneFace || !bg) return;
+    const r = renderModel(faceModel, sceneFace, bg.image.naturalWidth, bg.image.naturalHeight, maxLayerDim);
+    if (!r) {
+      notify('No se pudo aplicar el modelo a esta cara.');
+      return;
+    }
+    setLayer(modelLayer(r));
+  }, [modelActive, faceModel, sceneFace, bg, maxLayerDim, notify]);
+
+  useEffect(() => {
+    if (modelActive) return;
     if (!active) {
       setLayer(null);
       return;
     }
     setLayer(buildFaceLayer(active.image, active.mask, active.id, maxLayerDim, keepMask));
-  }, [active?.id, active?.image, active?.mask, maxLayerDim, keepMask]);
+  }, [active?.id, active?.image, active?.mask, maxLayerDim, keepMask, modelActive]);
 
   /** Aplica una alineación con la cara de la escena (y opcionalmente iguala el tono). */
   const applyAlignment = useCallback(
@@ -391,6 +488,21 @@ export default function App() {
     const er = stored ? remapEraser(stored, layer) : createEraserCanvas(layer.width, layer.height);
     erasersRef.current.set(layer.sourceId, { canvas: er, offsetX: layer.offsetX, offsetY: layer.offsetY, k: layer.k });
     eraserRef.current = er;
+
+    if (layer.place) {
+      // capa del modelo 3D: ya está en su sitio exacto; igualar el tono con la cara original
+      needsPlacementRef.current = false;
+      const t = layer.place;
+      let match = { ...DEFAULT_MATCH };
+      if (bgCtxRef.current && layer.stats) {
+        const target = footprintStats(bgCtxRef.current, layer, t);
+        if (target) match = { ...DEFAULT_MATCH, mode: 'global', enabled: true, strength: AUTO_MATCH_STRENGTH, source: layer.stats, target };
+      }
+      const next = { ...docRef.current, transform: t, match };
+      setDoc(next);
+      historyReset({ doc: next, eraser: null });
+      return;
+    }
 
     const kpOf = (id: string) => sourcesRef.current.find((s) => s.id === id)?.keypoints ?? null;
 
@@ -430,7 +542,7 @@ export default function App() {
     if (m.mode === 'global' && m.target && layer.stats) match = { ...m, source: layer.stats };
     else if (m.mode === 'patch' && m.source) match = { ...m, source: null, facePoint: null };
     setDoc((d) => ({ ...d, transform: t, match }));
-  }, [layer, applyAlignment, setTransform]);
+  }, [layer, applyAlignment, setTransform, historyReset]);
 
   // Colocación inicial (si no hay alineación automática)
   useEffect(() => {
@@ -498,6 +610,7 @@ export default function App() {
   );
   // Composición automática cuando hay escena + fotos analizadas
   useEffect(() => {
+    if (useModel && modelState !== 'error') return; // con el modelo 3D no se elige una sola foto
     if (!autoComposeRef.current || !bg || !sources.length || sources.some((s) => s.detect === 'loading')) return;
     if (!sources.some((s) => s.keypoints)) {
       autoComposeRef.current = false;
@@ -515,7 +628,7 @@ export default function App() {
         notify('El detector facial no está disponible: coloca el rostro a mano.');
       })
       .finally(() => setBusy(null));
-  }, [bg, sources, composeBest, notify]);
+  }, [bg, sources, composeBest, notify, useModel, modelState]);
 
   const onBest = async () => {
     setBusy('best');
@@ -531,6 +644,22 @@ export default function App() {
 
   const onAutoAlign = async () => {
     setBusy('align');
+    if (modelActive && bg) {
+      try {
+        const t = docRef.current.transform;
+        const l = layerRef.current;
+        const kp = await detectFaceNear(bg.image, [t.x, t.y], l ? Math.max(l.width, l.height) * t.scale : 200);
+        if (kp) {
+          setSceneFace(kp);
+          notify('Cara de la escena detectada de nuevo.');
+        } else notify('No encontré una cara ahí.');
+      } catch {
+        notify('No se pudo cargar el detector facial.');
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
     try {
       const ok = await composeBest({ near: true, matchColor: false, onlyActive: true });
       if (ok) notify('Alineado con la cara más cercana.');
@@ -947,7 +1076,25 @@ export default function App() {
             onCenter={() => bg && setTransform({ ...doc.transform, x: bg.image.naturalWidth / 2, y: bg.image.naturalHeight / 2 })}
             onAutoAlign={onAutoAlign}
             aligning={busy === 'align'}
-            shape={
+            modelMode={useModel && modelState !== 'error'}
+            model={
+              <ModelCard
+                model={faceModel}
+                state={modelState}
+                progress={modelProgress}
+                photos={sources.length}
+                enabled={useModel}
+                onEnabled={(v) => {
+                  setUseModel(v);
+                  if (!v) {
+                    autoComposeRef.current = true;
+                    needsPlacementRef.current = true;
+                  }
+                }}
+                applied={modelActive}
+              />
+            }
+            shape={modelActive ? undefined : (
               <ShapePanel
                 warp={doc.warp}
                 onChange={(wp) => setDoc((d) => ({ ...d, warp: wp }))}
@@ -958,7 +1105,7 @@ export default function App() {
                 showOutline={showOutline}
                 onShowOutline={setShowOutline}
                 disabled={!hasFace || !bg}
-              />
+              />)
             }
           />
         );
@@ -1032,7 +1179,7 @@ export default function App() {
         )}
         <main className="relative min-w-0 flex-1">
           {showEmpty ? (
-            <EmptyState bg={bg} sources={sources} onBgFile={onBgFile} onAddFiles={onAddFiles} />
+            <EmptyState bg={bg} sources={sources} onBgFile={onBgFile} onAddFiles={onAddFiles} modelState={useModel ? modelState : null} modelProgress={modelProgress} model={faceModel} />
           ) : editingMask ? (
             <SourceMaskEditor src={active!.image} srcKey={active!.id} shape={active!.mask.shape} feather={active!.mask.feather} onChange={setMaskShape} />
           ) : (
@@ -1137,12 +1284,27 @@ function EmptyState({
   sources,
   onBgFile,
   onAddFiles,
+  modelState,
+  modelProgress,
+  model,
 }: {
   bg: LoadedImage | null;
   sources: SourcePhoto[];
   onBgFile: (f: File) => void;
   onAddFiles: (f: File[]) => void;
+  modelState: ModelState | null;
+  modelProgress: [number, number] | null;
+  model: FaceModel | null;
 }) {
+  const photosText = !sources.length
+    ? 'Sube varias (de frente, ¾ izquierda y ¾ derecha): crearé un modelo 3D de tu cara'
+    : modelState === 'building'
+      ? `Escaneando… ${modelProgress ? `${modelProgress[0]}/${modelProgress[1]}` : ''}`
+      : modelState === 'ready' && model
+        ? `Modelo listo · ${model.used} foto${model.used > 1 ? 's' : ''} · toca para añadir más`
+        : modelState === 'error'
+          ? 'No se detectó tu cara: prueba con fotos más claras'
+          : `${sources.length} foto${sources.length > 1 ? 's' : ''} · toca para añadir más`;
   const card =
     'group flex cursor-pointer items-center gap-4 rounded-2xl bg-white/[0.035] p-4 text-left ring-1 ring-inset ring-white/[0.07] transition-all hover:-translate-y-0.5 hover:bg-white/[0.06] hover:ring-sky-400/40 hover:shadow-[0_12px_30px_-12px_rgb(132_117_247/0.45)]';
   return (
@@ -1154,24 +1316,22 @@ function EmptyState({
             Pon tu cara en <span className="text-brand">cualquier foto</span>
           </h1>
           <p className="mx-auto max-w-sm text-sm leading-relaxed text-zinc-400">
-            Elige la escena y tus fotos: FaceBlend recorta, alinea, adapta la forma e iguala el tono de piel por ti.
+            Primero escaneamos tus fotos y creamos un modelo de tu cara. Después lo adaptamos a la pose, la forma, la expresión y la luz de la escena.
           </p>
         </div>
         <div className="space-y-3">
-          <ImagePicker onFiles={(f) => onBgFile(f[0])} className={card}>
-            <Step n={1} done={!!bg} thumb={bg?.url} icon={<ImagePlus size={20} />} />
-            <div className="min-w-0">
-              <div className="font-medium text-zinc-100">La escena</div>
-              <div className="truncate text-sm text-zinc-500">{bg ? bg.name : 'La foto donde quieres aparecer'}</div>
-            </div>
-          </ImagePicker>
           <ImagePicker multiple onFiles={onAddFiles} className={card}>
-            <Step n={2} done={sources.length > 0} thumb={sources[0]?.url} icon={<Images size={20} />} />
+            <Step n={1} done={modelState ? modelState === 'ready' : sources.length > 0} busy={modelState === 'building'} thumb={sources[0]?.url} icon={<Images size={20} />} />
             <div className="min-w-0">
               <div className="font-medium text-zinc-100">Tus fotos</div>
-              <div className="text-sm text-zinc-500">
-                {sources.length ? `${sources.length} foto${sources.length > 1 ? 's' : ''} · toca para añadir más` : 'Elige una o varias: se usará la que mejor encaje'}
-              </div>
+              <div className="text-sm text-zinc-500">{photosText}</div>
+            </div>
+          </ImagePicker>
+          <ImagePicker onFiles={(f) => onBgFile(f[0])} className={card}>
+            <Step n={2} done={!!bg} thumb={bg?.url} icon={<ImagePlus size={20} />} />
+            <div className="min-w-0">
+              <div className="font-medium text-zinc-100">La escena</div>
+              <div className="truncate text-sm text-zinc-500">{bg ? bg.name : 'La foto donde quieres aparecer: tu modelo se adaptará a esa cara'}</div>
             </div>
           </ImagePicker>
         </div>
@@ -1184,10 +1344,15 @@ function EmptyState({
   );
 }
 
-function Step({ n, done, thumb, icon }: { n: number; done: boolean; thumb?: string; icon: React.ReactNode }) {
+function Step({ n, done, busy, thumb, icon }: { n: number; done: boolean; busy?: boolean; thumb?: string; icon: React.ReactNode }) {
   return (
     <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-sky-500/20 to-glow/10 text-sky-300 ring-1 ring-inset ring-white/[0.08] transition-colors group-hover:text-white">
       {thumb ? <img src={thumb} alt="" className="h-full w-full object-cover" /> : icon}
+      {busy && (
+        <span className="absolute inset-0 flex items-center justify-center bg-black/45">
+          <Loader2 size={18} className="animate-spin text-white" />
+        </span>
+      )}
       <span className={`absolute left-1 top-1 flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${done ? 'bg-emerald-500 text-white' : 'bg-zinc-950/80 text-zinc-300'}`}>
         {done ? '✓' : n}
       </span>

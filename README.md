@@ -18,6 +18,24 @@ el CDN de Google. Si el detector no se puede cargar, la app sigue funcionando co
 
 ## Flujo
 
+### Modo modelo 3D (por defecto)
+
+1. **Primero tus fotos:** sube varias fotos tuyas (de frente, ¾ izquierda y derecha, distintas luces).
+   FaceBlend las **escanea** (478 puntos 3D por foto, con profundidad), las frontaliza y construye un
+   **modelo de tu cara**: una malla 3D media con una textura desplegada (UV cilíndrica) que mezcla cada zona
+   desde la foto donde mejor se ve, quitando la luz de cada foto e igualando el color entre ellas.
+   La tarjeta *Modelo 3D de tu cara* muestra la textura y el % de la cara cubierto.
+2. **Después la escena:** se detecta la cara de la escena y el modelo se **reproyecta sobre su malla**
+   (pose, giro, expresión y forma de esa cara), con la frente fundida hacia la de la escena,
+   luz de la escena, fusión Poisson del borde y nitidez igualada.
+3. Con el interruptor *Usar el modelo 3D* se vuelve al modo clásico de foto (abajo).
+
+Limitaciones: no es un modelo generativo entrenado (eso requeriría un servidor con GPU); las zonas que
+ninguna foto ve se rellenan con tu tono de piel, así que conviene aportar varios ángulos. Las gafas de la
+escena pueden quedar parcialmente tapadas.
+
+### Modo foto
+
 1. **Escena + tus fotos:** elige la foto destino y **una o varias fotos tuyas** (distintos ángulos y luces).
 2. **Automático:** cada foto se analiza (contorno facial, giro/inclinación de la cabeza y dirección de la luz).
    FaceBlend busca la cara de la escena (también en fotos de grupo), **elige la foto que mejor encaja**

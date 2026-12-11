@@ -98,7 +98,7 @@ function mirrorTable(normPts: Vec2[], ids: number[]): Map<number, number> {
 // Delaunay (Bowyer–Watson). Con ~200 puntos es instantáneo.
 // ---------------------------------------------------------------------------
 
-function delaunay(pts: Vec2[]): [number, number, number][] {
+export function delaunay(pts: Vec2[]): [number, number, number][] {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const [x, y] of pts) {
     minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
@@ -161,7 +161,7 @@ function mapThrough(p: Vec2, from: Vec2[], to: Vec2[], tris: [number, number, nu
 }
 
 /** Afín que lleva el triángulo (s0,s1,s2) a (d0,d1,d2): [a, b, c, d, e, f] para setTransform. */
-function affine(s0: Vec2, s1: Vec2, s2: Vec2, d0: Vec2, d1: Vec2, d2: Vec2): [number, number, number, number, number, number] | null {
+export function affine(s0: Vec2, s1: Vec2, s2: Vec2, d0: Vec2, d1: Vec2, d2: Vec2): [number, number, number, number, number, number] | null {
   const den = s0[0] * (s1[1] - s2[1]) + s1[0] * (s2[1] - s0[1]) + s2[0] * (s0[1] - s1[1]);
   if (Math.abs(den) < 1e-9) return null;
   const a = (d0[0] * (s1[1] - s2[1]) + d1[0] * (s2[1] - s0[1]) + d2[0] * (s0[1] - s1[1])) / den;

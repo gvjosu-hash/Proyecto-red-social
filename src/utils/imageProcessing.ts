@@ -21,6 +21,8 @@ export interface FaceLayer {
   mask: Float32Array;
   /** estadísticas Lab de toda la zona enmascarada (para Reinhard global) */
   stats: LabStats | null;
+  /** colocación fija en la escena (capas generadas desde el modelo 3D) */
+  place?: Transform;
 }
 
 export function createCanvas(w: number, h: number): HTMLCanvasElement {

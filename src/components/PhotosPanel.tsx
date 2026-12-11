@@ -72,6 +72,10 @@ interface PhotosPanelProps {
   aligning: boolean;
   /** sección de adaptación de forma, entre la galería y la posición */
   shape?: ReactNode;
+  /** tarjeta del modelo 3D, tras la galería */
+  model?: ReactNode;
+  /** con el modelo 3D no se elige una sola foto */
+  modelMode?: boolean;
 }
 
 export function PhotosPanel(p: PhotosPanelProps) {
@@ -79,20 +83,6 @@ export function PhotosPanel(p: PhotosPanelProps) {
   const ranked = p.sources.some((s) => s.score !== null);
   return (
     <>
-      <Section title="Escena">
-        <ImagePicker
-          onFiles={(f) => p.onBgFile(f[0])}
-          className="group flex cursor-pointer items-center gap-3 rounded-xl bg-white/[0.04] p-2 transition-colors hover:bg-white/[0.07]"
-        >
-          <div className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-zinc-800 text-zinc-500">
-            {p.bgUrl ? <img src={p.bgUrl} alt="" className="h-full w-full object-cover" /> : <ImagePlus size={18} />}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm text-zinc-200">{p.bgName ?? 'Elegir foto de la escena'}</div>
-            <div className="text-xs text-zinc-500">{p.bgUrl ? 'Toca para cambiarla' : 'Donde se pondrá la cara'}</div>
-          </div>
-        </ImagePicker>
-      </Section>
 
       <Section title={`Tus fotos${p.sources.length ? ` · ${p.sources.length}` : ''}`}>
         <div className="grid grid-cols-4 gap-2">
@@ -141,13 +131,15 @@ export function PhotosPanel(p: PhotosPanelProps) {
             <span className="text-[10px]">Añadir</span>
           </ImagePicker>
         </div>
-        {p.sources.length > 1 && (
+        {p.sources.length > 1 && !p.modelMode && (
           <Button variant="primary" className="w-full" icon={p.bestBusy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} disabled={!p.bgUrl || p.bestBusy} onClick={p.onBest}>
             {p.bestBusy ? 'Comparando fotos…' : 'Elegir la foto que mejor encaja'}
           </Button>
         )}
         <p className="text-xs leading-relaxed text-zinc-500">
-          {p.sources.length > 1
+          {p.modelMode
+            ? 'Cuantas más fotos y ángulos distintos, más completo y fiel será tu modelo.'
+            : p.sources.length > 1
             ? ranked
               ? 'El % indica cuánto se parecen la pose y la luz a la cara de la escena.'
               : 'Compara la pose y la luz de cada foto con la cara de la escena.'
@@ -155,11 +147,28 @@ export function PhotosPanel(p: PhotosPanelProps) {
         </p>
       </Section>
 
+      {p.model}
+
+      <Section title="Escena">
+        <ImagePicker
+          onFiles={(f) => p.onBgFile(f[0])}
+          className="group flex cursor-pointer items-center gap-3 rounded-xl bg-white/[0.04] p-2 transition-colors hover:bg-white/[0.07]"
+        >
+          <div className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-zinc-800 text-zinc-500">
+            {p.bgUrl ? <img src={p.bgUrl} alt="" className="h-full w-full object-cover" /> : <ImagePlus size={18} />}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm text-zinc-200">{p.bgName ?? 'Elegir foto de la escena'}</div>
+            <div className="text-xs text-zinc-500">{p.bgUrl ? 'Toca para cambiarla' : 'Donde se pondrá la cara'}</div>
+          </div>
+        </ImagePicker>
+      </Section>
+
       {p.shape}
 
       <Section title="Posición">
         <Button className="w-full" icon={p.aligning ? <Loader2 size={14} className="animate-spin" /> : <ScanEye size={14} />} disabled={p.transformDisabled || p.aligning} onClick={p.onAutoAlign}>
-          {p.aligning ? 'Buscando la cara…' : 'Alinear con la cara más cercana'}
+          {p.aligning ? 'Buscando la cara…' : p.modelMode ? 'Volver a detectar la cara de la escena' : 'Alinear con la cara más cercana'}
         </Button>
         <Slider label="Tamaño" unit="%" value={t.scale * 100} min={2} max={400} step={0.5} defaultValue={100} disabled={p.transformDisabled} onChange={(v) => p.onTransform({ ...t, scale: v / 100 })} />
         <Slider label="Giro" unit="°" value={t.rotation} min={-180} max={180} step={0.5} defaultValue={0} disabled={p.transformDisabled} onChange={(v) => p.onTransform({ ...t, rotation: v })} />

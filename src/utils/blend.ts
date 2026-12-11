@@ -96,7 +96,7 @@ function align(face: HTMLCanvasElement, bg: CanvasImageSource, t: Transform, ove
 const luma = (d: Uint8ClampedArray, o: number) => 0.299 * d[o] + 0.587 * d[o + 1] + 0.114 * d[o + 2];
 
 /** Mediana ponderada de valores 0..255 (histograma). */
-function weightedMedian(values: Float32Array, weights: Float32Array): number | null {
+export function weightedMedian(values: Float32Array, weights: Float32Array): number | null {
   const hist = new Float64Array(256);
   let total = 0;
   for (let i = 0; i < values.length; i++) {
@@ -115,10 +115,10 @@ function weightedMedian(values: Float32Array, weights: Float32Array): number | n
 }
 
 /** Probabilidad de que un píxel sea piel "normal" por su luminosidad relativa (excluye barba, cejas, pupilas, brillos). */
-const skinLike = (rel: number) => ss(0.5, 0.72, rel) * (1 - ss(1.12, 1.35, rel));
+export const skinLike = (rel: number) => ss(0.5, 0.72, rel) * (1 - ss(1.12, 1.35, rel));
 
 /** Convolución normalizada: media local de `v` con pesos `wt`; donde no hay pesos, `fallback`. */
-function normalizedBlur(v: Float32Array, wt: Float32Array, w: number, h: number, r: number, fallback: number, kappa: number): Float32Array {
+export function normalizedBlur(v: Float32Array, wt: Float32Array, w: number, h: number, r: number, fallback: number, kappa: number): Float32Array {
   const vw = new Float32Array(v.length);
   for (let i = 0; i < v.length; i++) vw[i] = v[i] * wt[i];
   const num = gaussianishBlur(vw, w, h, r);
@@ -234,7 +234,7 @@ export function computeBlendField(
     const cb = bl[3][i] - bl[0][i] - (fl[3][i] - fl[0][i]);
     // si la escena allí no es piel comparable (pelo, fondo, gafas, ropa), no
     // se usa como contorno: se interpola desde los vecinos
-    if (Math.abs(dl) > 0.45 || Math.abs(cr) + Math.abs(cg) + Math.abs(cb) > 45) continue;
+    if (Math.abs(dl) > 0.6 || Math.abs(cr) + Math.abs(cg) + Math.abs(cb) > 55) continue;
     known[i] = 1;
     vals[0][i] = dl;
     vals[1][i] = cr;
@@ -259,7 +259,7 @@ export function computeBlendField(
  * exactamente por los conocidos: "pull-push" multiescala como aproximación
  * inicial y Jacobi para dejarla armónica.
  */
-function membrane(vals: Float32Array[], known: Float32Array, w: number, h: number) {
+export function membrane(vals: Float32Array[], known: Float32Array, w: number, h: number) {
   type Level = { w: number; h: number; wt: Float32Array; v: Float32Array[] };
   const nc = vals.length;
   const levels: Level[] = [{ w, h, wt: Float32Array.from(known), v: vals.map((a) => Float32Array.from(a)) }];

@@ -106,6 +106,8 @@ export interface FaceKeypoints {
   oval: Vec2[];
   /** los 478 puntos de MediaPipe Face Mesh (para adaptar la forma) */
   points: Vec2[];
+  /** profundidad de cada punto en px de la imagen (menor = más cerca de la cámara) */
+  z: number[];
 }
 
 /** Pose e iluminación de una cara, para elegir la foto que mejor encaja. */
