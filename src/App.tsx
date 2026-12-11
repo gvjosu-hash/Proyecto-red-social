@@ -413,6 +413,8 @@ export default function App() {
     };
   }, [useModel, modelSig, analyzing, isMobile, notify, precision.hair, precision.background]);
 
+  /** 0..100: cuánto conserva el modelo tus proporciones frente a las de la escena */
+  const [modelFidelity, setModelFidelity] = useState(65);
   const modelActive = useModel && modelState === 'ready' && !!faceModel && !!sceneFace && !!bg && (sceneFace.z?.length ?? 0) >= 468;
 
   // Cara de la escena (en 3D) para aplicar el modelo
@@ -440,13 +442,16 @@ export default function App() {
   // Capa desde el modelo: tu cara envuelta sobre la geometría de la cara de la escena
   useEffect(() => {
     if (!modelActive || !faceModel || !sceneFace || !bg) return;
-    const r = renderModel(faceModel, sceneFace, bg.image.naturalWidth, bg.image.naturalHeight, maxLayerDim);
-    if (!r) {
-      notify('No se pudo aplicar el modelo a esta cara.');
-      return;
-    }
-    setLayer(modelLayer(r));
-  }, [modelActive, faceModel, sceneFace, bg, maxLayerDim, notify]);
+    const id = window.setTimeout(() => {
+      const r = renderModel(faceModel, sceneFace, bg.image.naturalWidth, bg.image.naturalHeight, maxLayerDim, modelFidelity / 100);
+      if (!r) {
+        notify('No se pudo aplicar el modelo a esta cara.');
+        return;
+      }
+      setLayer(modelLayer(r));
+    }, 120);
+    return () => clearTimeout(id);
+  }, [modelActive, faceModel, sceneFace, bg, maxLayerDim, notify, modelFidelity]);
 
   useEffect(() => {
     if (modelActive) return;
@@ -1092,6 +1097,8 @@ export default function App() {
                   }
                 }}
                 applied={modelActive}
+                fidelity={modelFidelity}
+                onFidelity={setModelFidelity}
               />
             }
             shape={modelActive ? undefined : (

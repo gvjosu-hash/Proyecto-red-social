@@ -28,6 +28,10 @@ el CDN de Google. Si el detector no se puede cargar, la app sigue funcionando co
 2. **Después la escena:** se detecta la cara de la escena y el modelo se **reproyecta sobre su malla**
    (pose, giro, expresión y forma de esa cara), con la frente fundida hacia la de la escena,
    luz de la escena, fusión Poisson del borde y nitidez igualada.
+   *Conservar tu forma* (65 % por defecto): tu forma 3D se coloca en la pose de la escena y se mezcla con la
+   cara de la escena; el contorno siempre sigue a la escena y la boca conserva más su expresión, así tus ojos,
+   nariz y boca no se deforman. La *luz de la escena* copia el tono **absoluto y local** de la piel de la escena
+   (luminosidad y color por zonas: un lado más cálido, una sombra, un rubor), no solo un promedio.
 3. Con el interruptor *Usar el modelo 3D* se vuelve al modo clásico de foto (abajo).
 
 Limitaciones: no es un modelo generativo entrenado (eso requeriría un servidor con GPU); las zonas que

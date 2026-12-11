@@ -28,6 +28,8 @@ export interface BlendField {
   h: number;
   /** ganancia de luminosidad por celda (1 = sin cambio), ya elevada a la intensidad */
   gain: Float32Array;
+  /** tono local de la escena: desplazamiento de color (3 floats por celda), ya con la intensidad */
+  tint: Float32Array;
   /** corrección del borde: log de la razón de luminosidad por celda */
   lum: Float32Array;
   /** corrección del borde: desplazamiento de color (3 floats por celda, sin luminosidad) */
@@ -156,6 +158,7 @@ export function computeBlendField(
 
   // ------------------------------------------------ 1. luz de la escena
   const gain = new Float32Array(n).fill(1);
+  const tint = new Float32Array(n * 3);
   if (opts.shade > 0) {
     const innerF = new Float32Array(n);
     const innerS = new Float32Array(n);
@@ -173,22 +176,37 @@ export function computeBlendField(
         wf[i] = innerF[i] * skinLike(Lf[i] / skinF);
         ws[i] = innerS[i] * skinLike(Ls[i] / skinS);
       }
-      // radio ≈ 6 % del recorte: capta la sombra de la nariz o de un lado de la
-      // cara, pero no los poros ni las arrugas
-      const r = Math.max(2, Math.round(Math.max(w, h) * 0.06));
+      // radio ≈ 4 % del recorte: capta la sombra de la nariz, el lado iluminado o
+      // un rubor, pero no los poros ni las arrugas
+      const r = Math.max(2, Math.round(Math.max(w, h) * 0.04));
       let maxW = 0;
       for (let i = 0; i < n; i++) maxW = Math.max(maxW, wf[i], ws[i]);
       const kappa = maxW * 0.02 + 1e-6;
       const shF = normalizedBlur(Lf, wf, w, h, r, skinF, kappa);
       const shS = normalizedBlur(Ls, ws, w, h, r, skinS, kappa);
+      // Tono ABSOLUTO local: en cada zona la piel del rostro toma la luminosidad y
+      // el color que tiene la piel de la escena en esa misma zona (no solo el
+      // patrón relativo): así se reproducen los cambios de tono reales, p. ej.
+      // un lado más cálido, una mejilla sonrojada o una sombra azulada.
       const raw = new Float32Array(n);
-      for (let i = 0; i < n; i++) {
-        const g = shS[i] / skinS / (shF[i] / skinF);
-        raw[i] = Math.log(Math.max(0.68, Math.min(1.45, g)));
-      }
+      for (let i = 0; i < n; i++) raw[i] = Math.log(Math.max(0.5, Math.min(2, (shS[i] + 2) / (shF[i] + 2))));
       // suavizar un poco la propia ganancia (evita "manchas") y aplicar la intensidad
       const sm = gaussianishBlur(raw, w, h, Math.max(1, Math.round(r / 3)));
       for (let i = 0; i < n; i++) gain[i] = Math.exp(sm[i] * opts.shade);
+      for (let c = 0; c < 3; c++) {
+        const cf = new Float32Array(n);
+        const cs = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+          cf[i] = F[i * 4 + c] - Lf[i];
+          cs[i] = B[i * 4 + c] - Ls[i];
+        }
+        const mf = normalizedBlur(cf, wf, w, h, r, 0, kappa);
+        const ms = normalizedBlur(cs, ws, w, h, r, 0, kappa);
+        const d = new Float32Array(n);
+        for (let i = 0; i < n; i++) d[i] = Math.max(-45, Math.min(45, ms[i] - mf[i] * gain[i]));
+        const dsm = gaussianishBlur(d, w, h, Math.max(1, Math.round(r / 3)));
+        for (let i = 0; i < n; i++) tint[i * 3 + c] = dsm[i] * opts.shade;
+      }
     }
   }
 
@@ -203,11 +221,11 @@ export function computeBlendField(
   for (let i = 0; i < n; i++) faceW[i] = alpha[i] >= 0.2 ? alpha[i] : 0;
   const ch = (src: Uint8ClampedArray, k: number, mul: Float32Array | null) => {
     const a = new Float32Array(n);
-    for (let i = 0; i < n; i++) a[i] = src[i * 4 + k] * (mul ? mul[i] : 1);
+    for (let i = 0; i < n; i++) a[i] = mul ? src[i * 4 + k] * mul[i] + tint[i * 3 + k] : src[i * 4 + k];
     return a;
   };
   const LfG = new Float32Array(n);
-  for (let i = 0; i < n; i++) LfG[i] = Lf[i] * gain[i];
+  for (let i = 0; i < n; i++) LfG[i] = Lf[i] * gain[i] + 0.299 * tint[i * 3] + 0.587 * tint[i * 3 + 1] + 0.114 * tint[i * 3 + 2];
   const fl = [LfG, ch(F, 0, gain), ch(F, 1, gain), ch(F, 2, gain)].map((a) => normalizedBlur(a, faceW, w, h, small, 0, 1e-6));
   const bl = [Ls, ch(B, 0, null), ch(B, 1, null), ch(B, 2, null)].map((a) => normalizedBlur(a, valid, w, h, small, 0, 1e-6));
 
@@ -251,7 +269,7 @@ export function computeBlendField(
       for (let c = 0; c < 3; c++) chroma[i * 3 + c] = Math.max(-50, Math.min(50, vals[c + 1][i]));
     }
   }
-  return { fw, fh, w, h, gain, lum, chroma };
+  return { fw, fh, w, h, gain, tint, lum, chroma };
 }
 
 /**
@@ -463,7 +481,7 @@ export function applyBlend(
     sctx.drawImage(face, 0, 0);
     const img = sctx.getImageData(0, 0, W, H);
     const px = img.data;
-    const { w, h, lum, chroma, gain } = field!;
+    const { w, h, lum, chroma, gain, tint } = field!;
     const sx = w / W;
     const sy = h / H;
     for (let y = 0; y < H; y++) {
@@ -491,7 +509,8 @@ export function applyBlend(
         const m = g * Math.exp(l * strength);
         for (let k = 0; k < 3; k++) {
           const v = chroma[i00 * 3 + k] * w00 + chroma[i10 * 3 + k] * w10 + chroma[i01 * 3 + k] * w01 + chroma[i11 * 3 + k] * w11;
-          px[o + k] = px[o + k] * m + v * strength;
+          const tt = tint[i00 * 3 + k] * w00 + tint[i10 * 3 + k] * w10 + tint[i01 * 3 + k] * w01 + tint[i11 * 3 + k] * w11;
+          px[o + k] = px[o + k] * m + tt * Math.exp(l * strength) + v * strength;
         }
       }
     }

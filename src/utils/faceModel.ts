@@ -49,6 +49,10 @@ export interface FaceModel {
   used: number;
   /** fracción del rostro vista directamente por alguna foto (0..1) */
   coverage: number;
+  /** tu forma canónica (frontal, unidad = distancia entre los ojos) */
+  canon: V3[];
+  /** 0..1 por punto: cuánto puede imponerse tu forma (0 en el contorno, menos en la boca) */
+  shapeWeight: Float32Array;
 }
 
 type V3 = [number, number, number];
@@ -464,7 +468,96 @@ export async function buildFaceModel(
     }
   }
   tctx.putImageData(img, 0, 0);
-  return { size, uv, tris, texture, used, coverage: inFace ? seen / inFace : 0 };
+  return { size, uv, tris, texture, used, coverage: inFace ? seen / inFace : 0, canon, shapeWeight: shapeWeights(canon) };
+}
+
+/** Distancia de un punto a un segmento (2D). */
+function segDist(p: Vec2, a: Vec2, b: Vec2) {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const l = dx * dx + dy * dy || 1;
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l));
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+}
+
+/**
+ * Peso de "tu forma" por punto. El contorno sigue siempre a la escena (para que
+ * encaje en su cabeza sin costuras); hacia dentro manda tu forma. La boca y los
+ * párpados conservan más la expresión de la escena.
+ */
+function shapeWeights(canon: V3[]): Float32Array {
+  const oval: Vec2[] = FACE_OVAL.map((i) => [canon[i][0], canon[i][1]]);
+  const mc: Vec2 = [(canon[13][0] + canon[14][0] + canon[61][0] + canon[291][0]) / 4, (canon[13][1] + canon[14][1] + canon[61][1] + canon[291][1]) / 4];
+  const mr = Math.hypot(canon[291][0] - canon[61][0], canon[291][1] - canon[61][1]) * 0.75 || 0.5;
+  const w = new Float32Array(canon.length);
+  canon.forEach(([x, y], i) => {
+    let d = Infinity;
+    for (let k = 0; k < oval.length; k++) d = Math.min(d, segDist([x, y], oval[k], oval[(k + 1) % oval.length]));
+    const edge = ss(0.04, 0.32, d);
+    const md = Math.hypot((x - mc[0]) / mr, (y - mc[1]) / (mr * 0.8));
+    const mouth = 0.45 + 0.55 * ss(0.8, 1.5, md);
+    w[i] = edge * mouth;
+  });
+  return w;
+}
+
+const ss = (a: number, b: number, v: number) => {
+  const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * Puntos de destino en la escena: la cara de la escena (pose, contorno,
+ * expresión) mezclada con TU forma colocada en esa misma pose. Con
+ * `fidelity` = 0 tu cara se deforma por completo a la de la escena; con 1
+ * conserva tus proporciones (ojos, nariz, boca) y solo el borde se adapta.
+ */
+function targetPoints(model: FaceModel, kp: FaceKeypoints, fidelity: number): V3[] {
+  const p = pts3(kp);
+  if (fidelity <= 0 || !model.canon?.length) return p;
+  const X = norm3(sub3(p[263], p[33]));
+  const down = sub3(p[152], p[10]);
+  const Z = norm3(cross3(X, down));
+  const Y = cross3(Z, X);
+  const c: V3 = [(p[33][0] + p[263][0]) / 2, (p[33][1] + p[263][1]) / 2, (p[33][2] + p[263][2]) / 2];
+  const s = Math.hypot(...sub3(p[263], p[33])) || 1;
+  const fs = frontalize(p);
+  const cn = model.canon;
+  const wt = model.shapeWeight;
+  // ajuste de escala y desplazamiento de tu forma sobre la de la escena
+  // (mínimos cuadrados sobre los puntos estables del interior)
+  let sw = 0;
+  const mc: V3 = [0, 0, 0];
+  const mf: V3 = [0, 0, 0];
+  for (let i = 0; i < N; i++) {
+    const w = wt[i] > 0.5 ? 1 : 0.1;
+    sw += w;
+    for (let a = 0; a < 3; a++) {
+      mc[a] += cn[i][a] * w;
+      mf[a] += fs[i][a] * w;
+    }
+  }
+  for (let a = 0; a < 3; a++) {
+    mc[a] /= sw;
+    mf[a] /= sw;
+  }
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < N; i++) {
+    const w = wt[i] > 0.5 ? 1 : 0.1;
+    for (let a = 0; a < 3; a++) {
+      num += (cn[i][a] - mc[a]) * (fs[i][a] - mf[a]) * w;
+      den += (cn[i][a] - mc[a]) ** 2 * w;
+    }
+  }
+  const sc = den > 0 ? num / den : 1;
+  return p.map((q, i) => {
+    const w = fidelity * wt[i];
+    if (w <= 0) return q;
+    const m: V3 = [0, 0, 0];
+    for (let a = 0; a < 3; a++) m[a] = fs[i][a] + w * (mf[a] + (cn[i][a] - mc[a]) * sc - fs[i][a]);
+    return [c[0] + s * (m[0] * X[0] + m[1] * Y[0] + m[2] * Z[0]), c[1] + s * (m[0] * X[1] + m[1] * Y[1] + m[2] * Z[1]), c[2] + s * (m[0] * X[2] + m[1] * Y[2] + m[2] * Z[2])];
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -481,8 +574,10 @@ export interface ModelRender {
   faceWidth: number;
 }
 
-export function renderModel(model: FaceModel, kp: FaceKeypoints, W: number, H: number, maxDim = 1200): ModelRender | null {
-  if (kp.points.length < N || !kp.z || kp.z.length < N) return null;
+export function renderModel(model: FaceModel, sceneKp: FaceKeypoints, W: number, H: number, maxDim = 1200, fidelity = 0.6): ModelRender | null {
+  if (sceneKp.points.length < N || !sceneKp.z || sceneKp.z.length < N) return null;
+  const tp = targetPoints(model, sceneKp, fidelity);
+  const kp: FaceKeypoints = { ...sceneKp, points: tp.map(([x, y]) => [x, y] as Vec2), z: tp.map((q) => q[2]) };
   let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
   for (let i = 0; i < N; i++) {
     const [x, y] = kp.points[i];

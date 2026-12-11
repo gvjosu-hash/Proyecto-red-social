@@ -169,10 +169,10 @@ export const DEFAULT_ADJUSTMENTS: Adjustments = {
   harmonize: 100,
   soften: 0,
   softenAuto: true,
-  shade: 60,
+  shade: 85,
 };
 
-export const DEFAULT_WARP: WarpSettings = { enabled: true, contour: 100, features: 35 };
+export const DEFAULT_WARP: WarpSettings = { enabled: true, contour: 60, features: 12 };
 
 export const DEFAULT_MATCH: ColorMatch = {
   enabled: true,

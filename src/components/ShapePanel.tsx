@@ -61,7 +61,7 @@ export function ShapePanel(p: ShapePanelProps) {
         value={w.contour}
         min={0}
         max={100}
-        defaultValue={100}
+        defaultValue={60}
         disabled={!ready || !w.enabled}
         onChange={(v) => p.onChange({ ...w, contour: v })}
       />
@@ -71,7 +71,7 @@ export function ShapePanel(p: ShapePanelProps) {
         value={w.features}
         min={0}
         max={100}
-        defaultValue={35}
+        defaultValue={12}
         disabled={!ready || !w.enabled}
         onChange={(v) => p.onChange({ ...w, features: v })}
       />

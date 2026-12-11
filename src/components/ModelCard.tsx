@@ -2,6 +2,7 @@ import { Box, Loader2 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { FaceModel } from '../utils/faceModel';
 import { Section } from './ui/Section';
+import { Slider } from './ui/Slider';
 
 export type ModelState = 'idle' | 'building' | 'ready' | 'error';
 
@@ -14,10 +15,13 @@ interface ModelCardProps {
   onEnabled: (v: boolean) => void;
   /** el modelo ya está puesto sobre la cara de la escena */
   applied: boolean;
+  /** 0..100: conservar tus proporciones (100) o adoptar las de la escena (0) */
+  fidelity: number;
+  onFidelity: (v: number) => void;
 }
 
 /** Estado del modelo 3D de tu cara (escaneo de tus fotos). */
-export function ModelCard({ model, state, progress, photos, enabled, onEnabled, applied }: ModelCardProps) {
+export function ModelCard({ model, state, progress, photos, enabled, onEnabled, applied, fidelity, onFidelity }: ModelCardProps) {
   const thumb = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = thumb.current;
@@ -65,6 +69,14 @@ export function ModelCard({ model, state, progress, photos, enabled, onEnabled, 
           )}
         </div>
       </div>
+      {enabled && state === 'ready' && model && (
+        <div className="space-y-1">
+          <Slider label="Conservar tu forma" value={fidelity} min={0} max={100} defaultValue={65} unit="%" onChange={onFidelity} disabled={!applied} />
+          <p className="text-[11px] leading-snug text-zinc-500">
+            Más alto: tus ojos, nariz y boca mantienen sus proporciones y solo el borde se adapta. Más bajo: se deforma hacia la cara de la escena.
+          </p>
+        </div>
+      )}
       {enabled && state === 'ready' && model && (coverage < 85 || photos < 3) && (
         <p className="text-xs leading-relaxed text-zinc-500">
           Para un modelo más completo añade fotos <b className="font-medium text-zinc-400">de frente, ¾ izquierda y ¾ derecha</b>, con buena luz y sin
