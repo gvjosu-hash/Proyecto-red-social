@@ -26,14 +26,14 @@ el CDN de Google. Si el detector no se puede cargar, la app sigue funcionando co
 3. **Ajuste fino** con pestañas:
    - **Fotos:** cambiar de foto (mantiene la alineación), "Elegir la foto que mejor encaja", tamaño, giro, espejo.
      *Adaptar a la forma de la escena*: activar/desactivar, intensidad del contorno y de los rasgos, ver el contorno de la escena.
-   - **Recorte:** detección automática, margen, óvalo o lazo y difuminado del borde.
+   - **Recorte:** detección automática, margen, óvalo o lazo y difuminado del borde (automático: ~7 % del ancho de la cara).
      *Precisión (pelo y fondo)*: segmentación por IA (MediaPipe selfie multiclase) que quita tu pelo de la frente
      y las sienes (conservando barba y bigote), elimina el fondo que se cuela por los bordes y mantiene el pelo / flequillo
      de la escena por delante de tu cara.
    - **Piel:** igualación automática (Reinhard en CIE Lab) o con dos muestras de cuentagotas; intensidad.
    - **Ajustes:** *Integración con la escena*:
      **Luz de la escena** (tu cara toma las luces y sombras de la persona original sin perder tus rasgos ni tu barba),
-     **Fundir bordes** (corrección tipo Poisson del contorno, multiplicativa en luminosidad para conservar el contraste) e
+     **Fundir bordes** (clonación de Poisson: el borde coincide con la piel de la escena —ignorando su pelo y fondo— y la corrección se interpola como membrana armónica hacia el centro) e
      **Igualar nitidez** (automática: mide la textura de la piel de la escena y suaviza tu rostro lo justo).
      Además: exposición, brillo, contraste, temperatura, tinte, saturación, grano, modo de fusión y opacidad.
    - **Borrador:** borrar/restaurar bordes con tamaño, dureza y flujo.

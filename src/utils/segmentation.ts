@@ -266,3 +266,22 @@ export function buildSceneHairOverlay(bg: CanvasImageSource, seg: SegMask, kp: F
   ctx.globalCompositeOperation = 'source-over';
   return { canvas: c, x: seg.x, y: seg.y, w: seg.w, h: seg.h };
 }
+
+/**
+ * Zonas de la escena que NO son piel (pelo, fondo, otras personas detrás):
+ * la fusión del borde no debe tomar su color como referencia.
+ */
+export function buildSceneOcclusion(seg: SegMask): PlacedMask {
+  const c = document.createElement('canvas');
+  c.width = seg.mw;
+  c.height = seg.mh;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(seg.mw, seg.mh);
+  for (let i = 0; i < seg.hair.length; i++) {
+    const o = i * 4;
+    img.data[o] = img.data[o + 1] = img.data[o + 2] = 255;
+    img.data[o + 3] = ss(0.3, 0.7, Math.max(seg.hair[i], seg.background[i])) * 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return { canvas: c, x: seg.x, y: seg.y, w: seg.w, h: seg.h };
+}

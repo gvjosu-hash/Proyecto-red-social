@@ -115,7 +115,7 @@ function weightedMedian(values: Float32Array, weights: Float32Array): number | n
 }
 
 /** Probabilidad de que un píxel sea piel "normal" por su luminosidad relativa (excluye barba, cejas, pupilas, brillos). */
-const skinLike = (rel: number) => ss(0.5, 0.72, rel) * (1 - ss(1.25, 1.55, rel));
+const skinLike = (rel: number) => ss(0.5, 0.72, rel) * (1 - ss(1.12, 1.35, rel));
 
 /** Convolución normalizada: media local de `v` con pesos `wt`; donde no hay pesos, `fallback`. */
 function normalizedBlur(v: Float32Array, wt: Float32Array, w: number, h: number, r: number, fallback: number, kappa: number): Float32Array {
@@ -134,7 +134,7 @@ export function computeBlendField(
   t: Transform,
   overlay: PlacedMask | null,
   opts: BlendOptions,
-  maxDim = 200,
+  maxDim = 280,
 ): BlendField | null {
   const fw = face.width;
   const fh = face.height;
@@ -192,61 +192,165 @@ export function computeBlendField(
     }
   }
 
-  // ------------------------------------------------ 2. fundir bordes
-  // Luminosidad en escala logarítmica (corrección multiplicativa: conserva el
-  // contraste y los oscuros como la barba) y color como desplazamiento aditivo
-  // sin luminosidad.
-  const wt = new Float32Array(n);
-  const dLum = new Float32Array(n);
-  const dC = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
-  let sw = 0;
-  const gsum = [0, 0, 0, 0];
+  // ------------------------------------------------ 2. fundir bordes (Poisson)
+  // Condición de contorno: en la banda del difuminado, la corrección hace que
+  // el rostro coincida EXACTAMENTE (en media local) con la escena. Dentro, la
+  // corrección es la membrana armónica que interpola esos valores (Laplace = 0),
+  // que es lo que hace la clonación de Poisson. Luminosidad en log (corrección
+  // multiplicativa: conserva contraste y oscuros) y color aditivo.
+  const small = Math.max(1, Math.round(Math.max(w, h) * 0.03));
+  const faceW = new Float32Array(n);
+  for (let i = 0; i < n; i++) faceW[i] = alpha[i] >= 0.2 ? alpha[i] : 0;
+  const ch = (src: Uint8ClampedArray, k: number, mul: Float32Array | null) => {
+    const a = new Float32Array(n);
+    for (let i = 0; i < n; i++) a[i] = src[i * 4 + k] * (mul ? mul[i] : 1);
+    return a;
+  };
+  const LfG = new Float32Array(n);
+  for (let i = 0; i < n; i++) LfG[i] = Lf[i] * gain[i];
+  const fl = [LfG, ch(F, 0, gain), ch(F, 1, gain), ch(F, 2, gain)].map((a) => normalizedBlur(a, faceW, w, h, small, 0, 1e-6));
+  const bl = [Ls, ch(B, 0, null), ch(B, 1, null), ch(B, 2, null)].map((a) => normalizedBlur(a, valid, w, h, small, 0, 1e-6));
+
+  // referencias de piel para descartar rasgos (cejas, barba, gafas) en el contorno
+  const coreW = new Float32Array(n);
+  const coreS = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    const o = i * 4;
+    coreW[i] = ss(0.85, 0.98, alpha[i]);
+    coreS[i] = coreW[i] * valid[i];
+  }
+  const refF = weightedMedian(LfG, coreW) ?? 128;
+  const refS = weightedMedian(Ls, coreS) ?? 128;
+  const known = new Float32Array(n);
+  const vals = [new Float32Array(n), new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+  let nKnown = 0;
+  for (let i = 0; i < n; i++) {
     const a = alpha[i];
-    if (a < 0.12 || valid[i] <= 0) continue;
-    // banda del borde: máxima a mitad del difuminado, nula en el interior opaco
-    let wi = a >= 0.985 ? 0 : 4 * a * (1 - a) + 0.15;
-    if (!wi) continue;
-    const g = gain[i];
-    const lf = Lf[i] * g;
-    const dl = Math.log((Ls[i] + 8) / (lf + 8));
-    const cr = B[o] - Ls[i] - (F[o] * g - lf);
-    const cg = B[o + 1] - Ls[i] - (F[o + 1] * g - lf);
-    const cb = B[o + 2] - Ls[i] - (F[o + 2] * g - lf);
-    // robustez: si la escena es muy distinta (pelo, fondo, gafas) no es piel
-    // comparable y no debe teñir el rostro
-    wi *= Math.exp(-((dl / 0.4) ** 2) - ((Math.abs(cr) + Math.abs(cg) + Math.abs(cb)) / 60) ** 2) * valid[i];
-    if (wi < 1e-3) continue;
-    wt[i] = wi;
-    dLum[i] = dl;
-    dC[0][i] = cr;
-    dC[1][i] = cg;
-    dC[2][i] = cb;
-    sw += wi;
-    gsum[0] += dl * wi;
-    gsum[1] += cr * wi;
-    gsum[2] += cg * wi;
-    gsum[3] += cb * wi;
+    // solo la parte exterior del difuminado: lo que de verdad toca la escena
+    if (a < 0.15 || a >= 0.6 || valid[i] < 0.9) continue;
+    if (skinLike(LfG[i] / refF) < 0.5 || skinLike(Ls[i] / refS) < 0.5) continue;
+    const dl = Math.log((bl[0][i] + 8) / (fl[0][i] + 8));
+    const cr = bl[1][i] - bl[0][i] - (fl[1][i] - fl[0][i]);
+    const cg = bl[2][i] - bl[0][i] - (fl[2][i] - fl[0][i]);
+    const cb = bl[3][i] - bl[0][i] - (fl[3][i] - fl[0][i]);
+    // si la escena allí no es piel comparable (pelo, fondo, gafas, ropa), no
+    // se usa como contorno: se interpola desde los vecinos
+    if (Math.abs(dl) > 0.45 || Math.abs(cr) + Math.abs(cg) + Math.abs(cb) > 45) continue;
+    known[i] = 1;
+    vals[0][i] = dl;
+    vals[1][i] = cr;
+    vals[2][i] = cg;
+    vals[3][i] = cb;
+    nKnown++;
   }
   const lum = new Float32Array(n);
   const chroma = new Float32Array(n * 3);
-  if (sw >= 2) {
-    for (let c = 0; c < 4; c++) gsum[c] /= sw;
-    const r = Math.max(2, Math.round(Math.max(w, h) * 0.16));
-    const nw = gaussianishBlur(wt, w, h, r);
-    let maxW = 0;
-    for (let i = 0; i < n; i++) if (nw[i] > maxW) maxW = nw[i];
-    // κ: lejos del borde manda la diferencia media global
-    const kappa = maxW * 0.08 + 1e-6;
-    const nl = normalizedBlur(dLum, wt, w, h, r, gsum[0], kappa);
-    for (let i = 0; i < n; i++) lum[i] = Math.max(-0.7, Math.min(0.7, nl[i]));
-    for (let c = 0; c < 3; c++) {
-      const nd = normalizedBlur(dC[c], wt, w, h, r, gsum[c + 1], kappa);
-      for (let i = 0; i < n; i++) chroma[i * 3 + c] = Math.max(-40, Math.min(40, nd[i]));
+  if (nKnown >= 20) {
+    membrane(vals, known, w, h);
+    for (let i = 0; i < n; i++) {
+      lum[i] = Math.max(-0.8, Math.min(0.8, vals[0][i]));
+      for (let c = 0; c < 3; c++) chroma[i * 3 + c] = Math.max(-50, Math.min(50, vals[c + 1][i]));
     }
   }
   return { fw, fh, w, h, gain, lum, chroma };
+}
+
+/**
+ * Rellena los valores desconocidos (known = 0) con una membrana suave que pasa
+ * exactamente por los conocidos: "pull-push" multiescala como aproximación
+ * inicial y Jacobi para dejarla armónica.
+ */
+function membrane(vals: Float32Array[], known: Float32Array, w: number, h: number) {
+  type Level = { w: number; h: number; wt: Float32Array; v: Float32Array[] };
+  const nc = vals.length;
+  const levels: Level[] = [{ w, h, wt: Float32Array.from(known), v: vals.map((a) => Float32Array.from(a)) }];
+  // push: reducir a la mitad promediando con pesos
+  while (levels[levels.length - 1].w > 2 || levels[levels.length - 1].h > 2) {
+    const f = levels[levels.length - 1];
+    const cw = Math.max(1, Math.ceil(f.w / 2));
+    const chh = Math.max(1, Math.ceil(f.h / 2));
+    const wt = new Float32Array(cw * chh);
+    const v = Array.from({ length: nc }, () => new Float32Array(cw * chh));
+    for (let y = 0; y < f.h; y++) {
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const wi = f.wt[i];
+        if (wi <= 0) continue;
+        const j = (y >> 1) * cw + (x >> 1);
+        wt[j] += wi;
+        for (let c = 0; c < nc; c++) v[c][j] += f.v[c][i] * wi;
+      }
+    }
+    for (let j = 0; j < wt.length; j++) {
+      if (wt[j] > 0) for (let c = 0; c < nc; c++) v[c][j] /= wt[j];
+      wt[j] = Math.min(1, wt[j]);
+    }
+    levels.push({ w: cw, h: chh, wt, v });
+  }
+  // cima: lo que siga vacío toma la media global
+  const top = levels[levels.length - 1];
+  const mean = new Array(nc).fill(0);
+  let mw = 0;
+  for (let j = 0; j < top.wt.length; j++) {
+    mw += top.wt[j];
+    for (let c = 0; c < nc; c++) mean[c] += top.v[c][j] * top.wt[j];
+  }
+  for (let j = 0; j < top.wt.length; j++) {
+    for (let c = 0; c < nc; c++) top.v[c][j] = top.wt[j] > 0 ? top.v[c][j] : mw > 0 ? mean[c] / mw : 0;
+  }
+  // pull: rellenar cada nivel con el más grueso (bilineal)
+  for (let l = levels.length - 2; l >= 0; l--) {
+    const f = levels[l];
+    const g = levels[l + 1];
+    for (let y = 0; y < f.h; y++) {
+      const gy = Math.min(g.h - 1, Math.max(0, (y + 0.5) / 2 - 0.5));
+      const y0 = Math.floor(gy);
+      const y1 = Math.min(g.h - 1, y0 + 1);
+      const ty = gy - y0;
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const wi = f.wt[i];
+        if (wi >= 1) continue;
+        const gx = Math.min(g.w - 1, Math.max(0, (x + 0.5) / 2 - 0.5));
+        const x0 = Math.floor(gx);
+        const x1 = Math.min(g.w - 1, x0 + 1);
+        const tx = gx - x0;
+        for (let c = 0; c < nc; c++) {
+          const a = g.v[c];
+          const coarse =
+            (a[y0 * g.w + x0] * (1 - tx) + a[y0 * g.w + x1] * tx) * (1 - ty) + (a[y1 * g.w + x0] * (1 - tx) + a[y1 * g.w + x1] * tx) * ty;
+          f.v[c][i] = wi * f.v[c][i] + (1 - wi) * coarse;
+        }
+      }
+    }
+  }
+  // Jacobi en la resolución completa (solo en los desconocidos)
+  const out = levels[0].v;
+  const tmp = new Float32Array(w * h);
+  for (let c = 0; c < nc; c++) {
+    let a = out[c];
+    for (let it = 0; it < 40; it++) {
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          if (known[i] > 0) {
+            tmp[i] = a[i];
+            continue;
+          }
+          let s = 0;
+          let k = 0;
+          if (x > 0) (s += a[i - 1]), k++;
+          if (x < w - 1) (s += a[i + 1]), k++;
+          if (y > 0) (s += a[i - w]), k++;
+          if (y < h - 1) (s += a[i + w]), k++;
+          tmp[i] = s / k;
+        }
+      }
+      const sw = a;
+      a = tmp.slice();
+      tmp.set(sw);
+    }
+    vals[c].set(a);
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -28,7 +28,7 @@ import { TabBar } from './components/PanelTabs';
 import { ShapePanel } from './components/ShapePanel';
 import { computeWarpMesh, renderWarp, type WarpMesh } from './utils/warp';
 import { applyBlend, computeBlendField, estimateSceneBlur, type BlendField } from './utils/blend';
-import { buildKeepMask, buildSceneHairOverlay, headRegion, segmentRegion, type SegMask } from './utils/segmentation';
+import { buildKeepMask, buildSceneHairOverlay, buildSceneOcclusion, headRegion, segmentRegion, type SegMask } from './utils/segmentation';
 import { useHistory, type HistoryEntry } from './hooks/useHistory';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { computeTransfer } from './utils/colorMath';
@@ -245,7 +245,9 @@ export default function App() {
                   keypoints: kp,
                   analysis,
                   segState: 'loading',
-                  mask: { ...x.mask, shape: { kind: 'polygon', points: scalePolygon(kp.oval, 1 + margin / 100) } },
+                  // difuminado proporcional al tamaño de la cara (~7 % de su ancho):
+                  // una transición estrecha es lo que hace que se note el recorte
+                  mask: { ...x.mask, feather: autoFeather(kp.oval), shape: { kind: 'polygon', points: scalePolygon(kp.oval, 1 + margin / 100) } },
                 }
               : x,
           ),
@@ -345,6 +347,8 @@ export default function App() {
     () => (precision.sceneHair && sceneSeg && sceneFace && bg ? buildSceneHairOverlay(bg.image, sceneSeg, sceneFace) : null),
     [precision.sceneHair, sceneSeg, sceneFace, bg],
   );
+  /** pelo y fondo de la escena: no sirven de referencia para fundir el borde */
+  const sceneOcclusion = useMemo(() => (sceneSeg ? buildSceneOcclusion(sceneSeg) : hairOverlay), [sceneSeg, hairOverlay]);
 
   // ------------------------------------------------------ capa del rostro
   const maxLayerDim = isMobile ? 1024 : 1400;
@@ -610,24 +614,24 @@ export default function App() {
       return;
     }
     const id = window.setTimeout(() => {
-      fieldRef.current = computeBlendField(baseCanvas, bg.image, docRef.current.transform, hairOverlay, { shade: shade / 100 });
+      fieldRef.current = computeBlendField(baseCanvas, bg.image, docRef.current.transform, sceneOcclusion, { shade: shade / 100 });
       setFieldTick((t) => t + 1);
     }, 90);
     return () => clearTimeout(id);
-  }, [baseCanvas, bg, baseTick, doc.transform, hairOverlay, needsField, shade]);
+  }, [baseCanvas, bg, baseTick, doc.transform, sceneOcclusion, needsField, shade]);
 
   // Nitidez automática: cuánto suavizar tu rostro para que su textura sea la de la escena
   useEffect(() => {
     if (!baseCanvas || !bg || !softenAuto) return;
     const id = window.setTimeout(() => {
-      const est = estimateSceneBlur(baseCanvas, bg.image, docRef.current.transform, hairOverlay);
+      const est = estimateSceneBlur(baseCanvas, bg.image, docRef.current.transform, sceneOcclusion);
       if (est === null) return;
       // un poco por debajo de lo medido: mejor algo nítido que emborronar ojos y boca
-      const v = Math.round((Math.min(1.5, est * 0.75) / 1.5) * 100);
+      const v = Math.round((Math.min(1.5, est * 0.6) / 1.5) * 100);
       setDoc((d) => (d.adjustments.softenAuto && Math.abs(d.adjustments.soften - v) > 2 ? { ...d, adjustments: { ...d.adjustments, soften: v } } : d));
     }, 250);
     return () => clearTimeout(id);
-  }, [baseCanvas, bg, baseTick, doc.transform.scale, doc.transform.x, doc.transform.y, hairOverlay, softenAuto]);
+  }, [baseCanvas, bg, baseTick, doc.transform.scale, doc.transform.x, doc.transform.y, sceneOcclusion, softenAuto]);
 
   const softenKey = soften > 0 ? (soften / doc.transform.scale).toFixed(2) : '0';
   useEffect(() => {
@@ -1121,6 +1125,11 @@ export default function App() {
       )}
     </div>
   );
+}
+
+function autoFeather(oval: [number, number][]): number {
+  const xs = oval.map((p) => p[0]);
+  return Math.max(4, Math.round((Math.max(...xs) - Math.min(...xs)) * 0.07));
 }
 
 function EmptyState({

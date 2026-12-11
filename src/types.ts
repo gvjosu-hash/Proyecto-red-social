@@ -164,7 +164,7 @@ export const DEFAULT_ADJUSTMENTS: Adjustments = {
   grainSize: 1,
   opacity: 100,
   blendMode: 'source-over',
-  harmonize: 80,
+  harmonize: 100,
   soften: 0,
   softenAuto: true,
   shade: 60,
