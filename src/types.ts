@@ -34,6 +34,10 @@ export interface Adjustments {
   harmonize: number;
   /** 0..100: suavizar el detalle para igualar la nitidez de la escena */
   soften: number;
+  /** estimar "soften" automáticamente comparando la textura con la escena */
+  softenAuto: boolean;
+  /** 0..100: tomar el patrón de luz y sombra de la cara de la escena */
+  shade: number;
 }
 
 export interface LabStats {
@@ -162,6 +166,8 @@ export const DEFAULT_ADJUSTMENTS: Adjustments = {
   blendMode: 'source-over',
   harmonize: 80,
   soften: 0,
+  softenAuto: true,
+  shade: 60,
 };
 
 export const DEFAULT_WARP: WarpSettings = { enabled: true, contour: 100, features: 35 };

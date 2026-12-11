@@ -28,12 +28,33 @@ export function AdjustmentsPanel({ value: a, disabled, onChange }: AdjustmentsPa
   return (
     <>
       <Section title="Integración con la escena">
+        <Slider label="Luz de la escena" unit="%" value={a.shade} min={0} max={100} defaultValue={DEFAULT_ADJUSTMENTS.shade} disabled={disabled} onChange={set('shade')} />
         <Slider label="Fundir bordes" unit="%" value={a.harmonize} min={0} max={100} defaultValue={DEFAULT_ADJUSTMENTS.harmonize} disabled={disabled} onChange={set('harmonize')} />
-        <Slider label="Suavizar detalle" unit="%" value={a.soften} min={0} max={100} defaultValue={0} disabled={disabled} onChange={set('soften')} />
+        <div className="space-y-1.5">
+          <Slider
+            label="Igualar nitidez"
+            unit="%"
+            value={a.soften}
+            min={0}
+            max={100}
+            disabled={disabled}
+            onChange={(v) => onChange({ ...a, soften: v, softenAuto: false })}
+          />
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-400">
+            <input
+              type="checkbox"
+              className="accent-sky-500"
+              checked={a.softenAuto}
+              disabled={disabled}
+              onChange={(e) => onChange({ ...a, softenAuto: e.target.checked })}
+            />
+            Automática (según la textura de la escena)
+          </label>
+        </div>
         <p className="text-xs leading-relaxed text-zinc-500">
-          <b className="font-medium text-zinc-400">Fundir bordes</b> adapta la luz y el color del contorno de tu cara a la escena y lo
-          desvanece hacia el centro, sin tocar tus rasgos. <b className="font-medium text-zinc-400">Suavizar detalle</b> iguala la nitidez si
-          la escena está algo borrosa.
+          <b className="font-medium text-zinc-400">Luz de la escena</b> pasa a tu cara las luces y sombras de la persona original sin
+          borrar tus rasgos. <b className="font-medium text-zinc-400">Fundir bordes</b> une el contorno con la piel de alrededor.
+          <b className="font-medium text-zinc-400"> Igualar nitidez</b> da a tu piel la misma textura que la foto.
         </p>
       </Section>
       <Section
@@ -43,7 +64,7 @@ export function AdjustmentsPanel({ value: a, disabled, onChange }: AdjustmentsPa
             className="icon-btn"
             title="Restablecer ajustes"
             onClick={() =>
-              onChange({ ...DEFAULT_ADJUSTMENTS, grain: a.grain, grainSize: a.grainSize, opacity: a.opacity, blendMode: a.blendMode, harmonize: a.harmonize, soften: a.soften })
+              onChange({ ...DEFAULT_ADJUSTMENTS, grain: a.grain, grainSize: a.grainSize, opacity: a.opacity, blendMode: a.blendMode, harmonize: a.harmonize, soften: a.soften, softenAuto: a.softenAuto, shade: a.shade })
             }
           >
             <RotateCcw size={13} />

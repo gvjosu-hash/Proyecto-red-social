@@ -27,7 +27,7 @@ import { BrushPanel } from './components/BrushPanel';
 import { TabBar } from './components/PanelTabs';
 import { ShapePanel } from './components/ShapePanel';
 import { computeWarpMesh, renderWarp, type WarpMesh } from './utils/warp';
-import { applyBlend, computeBlendField, type BlendField } from './utils/blend';
+import { applyBlend, computeBlendField, estimateSceneBlur, type BlendField } from './utils/blend';
 import { buildKeepMask, buildSceneHairOverlay, headRegion, segmentRegion, type SegMask } from './utils/segmentation';
 import { useHistory, type HistoryEntry } from './hooks/useHistory';
 import { useMediaQuery } from './hooks/useMediaQuery';
@@ -599,18 +599,35 @@ export default function App() {
 
   // ------------------------------------------- integración suave con la escena
   const baseCanvas = layer ? (mesh ? warpedRef.current : finalRef.current) : null;
-  const { harmonize, soften } = doc.adjustments;
-  const blending = harmonize > 0 || soften > 0;
+  const { harmonize, soften, shade, softenAuto } = doc.adjustments;
+  const blending = harmonize > 0 || soften > 0 || shade > 0;
+  const needsField = harmonize > 0 || shade > 0;
   // El campo de corrección depende de dónde está colocado el rostro: se
   // recalcula al soltar (no en cada fotograma del arrastre).
   useEffect(() => {
-    if (!baseCanvas || !bg || harmonize <= 0) return;
+    if (!baseCanvas || !bg || !needsField) {
+      fieldRef.current = null;
+      return;
+    }
     const id = window.setTimeout(() => {
-      fieldRef.current = computeBlendField(baseCanvas, bg.image, docRef.current.transform, hairOverlay);
+      fieldRef.current = computeBlendField(baseCanvas, bg.image, docRef.current.transform, hairOverlay, { shade: shade / 100 });
       setFieldTick((t) => t + 1);
     }, 90);
     return () => clearTimeout(id);
-  }, [baseCanvas, bg, baseTick, doc.transform, hairOverlay, harmonize > 0]);
+  }, [baseCanvas, bg, baseTick, doc.transform, hairOverlay, needsField, shade]);
+
+  // Nitidez automática: cuánto suavizar tu rostro para que su textura sea la de la escena
+  useEffect(() => {
+    if (!baseCanvas || !bg || !softenAuto) return;
+    const id = window.setTimeout(() => {
+      const est = estimateSceneBlur(baseCanvas, bg.image, docRef.current.transform, hairOverlay);
+      if (est === null) return;
+      // un poco por debajo de lo medido: mejor algo nítido que emborronar ojos y boca
+      const v = Math.round((Math.min(1.5, est * 0.75) / 1.5) * 100);
+      setDoc((d) => (d.adjustments.softenAuto && Math.abs(d.adjustments.soften - v) > 2 ? { ...d, adjustments: { ...d.adjustments, soften: v } } : d));
+    }, 250);
+    return () => clearTimeout(id);
+  }, [baseCanvas, bg, baseTick, doc.transform.scale, doc.transform.x, doc.transform.y, hairOverlay, softenAuto]);
 
   const softenKey = soften > 0 ? (soften / doc.transform.scale).toFixed(2) : '0';
   useEffect(() => {
