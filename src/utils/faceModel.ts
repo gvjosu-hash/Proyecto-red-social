@@ -32,6 +32,43 @@ const FACE_OVAL = [
   172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109,
 ];
 
+const LIPS = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146];
+const EYE_R = [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7];
+const EYE_L = [263, 466, 388, 387, 386, 385, 384, 398, 362, 382, 381, 380, 374, 373, 390, 249];
+const BROW_R = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];
+const BROW_L = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276];
+
+/** 1 para lo bastante oscuro respecto a la piel como para ser vello (barba, cejas), 0 para piel. */
+function darkness(rel: number) {
+  const t = Math.min(1, Math.max(0, (rel - 0.42) / (0.72 - 0.42)));
+  return 1 - t * t * (3 - 2 * t);
+}
+
+/** Rellena polígonos de puntos (con difuminado opcional) y devuelve el alfa 0..1. */
+function polyMask(w: number, h: number, polys: Vec2[][], blur = 0, base?: Vec2[]): Float32Array {
+  const c = createCanvas(w, h);
+  const ctx = get2d(c, true);
+  if (blur > 0) ctx.filter = `blur(${blur}px)`;
+  ctx.fillStyle = '#fff';
+  if (base) {
+    ctx.beginPath();
+    base.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalCompositeOperation = 'destination-out';
+  }
+  for (const poly of polys) {
+    ctx.beginPath();
+    poly.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+    ctx.closePath();
+    ctx.fill();
+  }
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const out = new Float32Array(w * h);
+  for (let i = 0; i < out.length; i++) out[i] = d[i * 4 + 3] / 255;
+  return out;
+}
+
 export interface ModelPhoto {
   image: HTMLImageElement;
   kp: FaceKeypoints;
@@ -44,7 +81,14 @@ export interface FaceModel {
   /** coordenadas UV de cada punto, en px de la textura */
   uv: Vec2[];
   tris: [number, number, number][];
+  /**
+   * Textura SIN color: solo la luminosidad (detalle, rasgos, barba). La piel es
+   * gris neutro; únicamente labios y ojos guardan su color *relativo* a tu piel.
+   * El color se pone al montar, a partir de la piel de la escena.
+   */
   texture: HTMLCanvasElement;
+  /** textura original con tu color (referencia) */
+  colorTexture: HTMLCanvasElement;
   /** fotos que aportaron al modelo */
   used: number;
   /** fracción del rostro vista directamente por alguna foto (0..1) */
@@ -468,7 +512,31 @@ export async function buildFaceModel(
     }
   }
   tctx.putImageData(img, 0, 0);
-  return { size, uv, tris, texture, used, coverage: inFace ? seen / inFace : 0, canon, shapeWeight: shapeWeights(canon) };
+
+  // --- versión sin color: el fondo o el pelo que se colaron en los bordes
+  // ya no tiñen la piel; el color lo pondrá la escena
+  // labios: color relativo a tu piel; ojos: su propio color (iris, blanco)
+  const feat = polyMask(size, size, [LIPS.map((i) => uv[i])], size * 0.006);
+  const eyes = polyMask(size, size, [EYE_R, EYE_L].map((poly) => poly.map((i) => uv[i])), size * 0.003);
+  const skinLum = 0.299 * skin[0] + 0.587 * skin[1] + 0.114 * skin[2];
+  const skinOff = [0, 1, 2].map((c) => skin[c] - skinLum);
+  const gray = createCanvas(size, size);
+  const gctx = get2d(gray);
+  const gimg = gctx.createImageData(size, size);
+  const src = img.data;
+  const dst = gimg.data;
+  for (let i = 0; i < size * size; i++) {
+    const o = i * 4;
+    const L = 0.299 * src[o] + 0.587 * src[o + 1] + 0.114 * src[o + 2];
+    // el color relativo de los labios no se aplica a la barba que los rodea
+    const f = feat[i] * (1 - darkness(L / skinLum));
+    // vello oscuro (barba, cejas): conserva su propio color (algo atenuado)
+    const dk = Math.max(darkness(L / skinLum) * 0.8, eyes[i]);
+    for (let c = 0; c < 3; c++) dst[o + c] = L + f * (src[o + c] - L - skinOff[c]) + (1 - f) * dk * (src[o + c] - L);
+    dst[o + 3] = src[o + 3];
+  }
+  gctx.putImageData(gimg, 0, 0);
+  return { size, uv, tris, texture: gray, colorTexture: texture, used, coverage: inFace ? seen / inFace : 0, canon, shapeWeight: shapeWeights(canon) };
 }
 
 /** Distancia de un punto a un segmento (2D). */
@@ -574,7 +642,15 @@ export interface ModelRender {
   faceWidth: number;
 }
 
-export function renderModel(model: FaceModel, sceneKp: FaceKeypoints, W: number, H: number, maxDim = 1200, fidelity = 0.6): ModelRender | null {
+export function renderModel(
+  model: FaceModel,
+  sceneKp: FaceKeypoints,
+  W: number,
+  H: number,
+  maxDim = 1200,
+  fidelity = 0.6,
+  scene?: CanvasImageSource,
+): ModelRender | null {
   if (sceneKp.points.length < N || !sceneKp.z || sceneKp.z.length < N) return null;
   const tp = targetPoints(model, sceneKp, fidelity);
   const kp: FaceKeypoints = { ...sceneKp, points: tp.map(([x, y]) => [x, y] as Vec2), z: tp.map((q) => q[2]) };
@@ -621,8 +697,120 @@ export function renderModel(model: FaceModel, sceneKp: FaceKeypoints, W: number,
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, cw, ch);
   ctx.globalCompositeOperation = 'source-over';
+  if (scene) {
+    const eyeMask = polyMask(cw, ch, [EYE_R, EYE_L].map((poly) => poly.map((i) => d[i])), Math.max(0.5, cw * 0.002));
+    colorize(ctx, cw, ch, scene, sceneKp, x0, y0, rw, rh, eyeMask);
+  }
   const ovalX = FACE_OVAL.map((i) => d[i][0]);
   return { canvas, x0, y0, k, faceWidth: Math.max(...ovalX) - Math.min(...ovalX) };
+}
+
+/**
+ * Pone el color: la piel de la cara de la ESCENA (zona por zona: un lado más
+ * cálido, mejillas sonrosadas…) se mide ignorando ojos, cejas, boca, barba y
+ * pelo, y se aplica sobre la luminosidad del modelo. Labios e iris conservan
+ * su diferencia de color respecto a la piel. Las luces y sombras de la escena
+ * se aplican después, en la integración.
+ */
+function colorize(
+  ctx: CanvasRenderingContext2D,
+  cw: number,
+  ch: number,
+  scene: CanvasImageSource,
+  kp: FaceKeypoints,
+  x0: number,
+  y0: number,
+  rw: number,
+  rh: number,
+  keepColor: Float32Array,
+) {
+  // color de la piel de la escena en una rejilla pequeña alineada con el lienzo
+  const q = Math.min(1, 160 / Math.max(rw, rh));
+  const gw = Math.max(4, Math.round(rw * q));
+  const gh = Math.max(4, Math.round(rh * q));
+  const sc = createCanvas(gw, gh);
+  const sctx = get2d(sc, true);
+  sctx.imageSmoothingQuality = 'high';
+  sctx.drawImage(scene, x0, y0, rw, rh, 0, 0, gw, gh);
+  const sp = sctx.getImageData(0, 0, gw, gh).data;
+  const g = (i: number): Vec2 => [(kp.points[i][0] - x0) * q, (kp.points[i][1] - y0) * q];
+  const area = polyMask(gw, gh, [LIPS, EYE_R, EYE_L, BROW_R, BROW_L].map((poly) => poly.map(g)), 0, FACE_OVAL.map(g));
+  const n = gw * gh;
+  const L = new Float32Array(n);
+  for (let i = 0; i < n; i++) L[i] = 0.299 * sp[i * 4] + 0.587 * sp[i * 4 + 1] + 0.114 * sp[i * 4 + 2];
+  const med = weightedMedian(L, area);
+  if (!med || med < 12) return;
+  const wt = new Float32Array(n);
+  let maxW = 0;
+  for (let i = 0; i < n; i++) {
+    wt[i] = area[i] * skinLike(L[i] / med);
+    maxW = Math.max(maxW, wt[i]);
+  }
+  if (maxW <= 0) return;
+  const mean = [0, 0, 0, 0];
+  let sw = 0;
+  for (let i = 0; i < n; i++) {
+    if (wt[i] <= 0) continue;
+    for (let c = 0; c < 3; c++) mean[c] += sp[i * 4 + c] * wt[i];
+    mean[3] += L[i] * wt[i];
+    sw += wt[i];
+  }
+  for (let c = 0; c < 4; c++) mean[c] /= sw;
+  const r = Math.max(2, Math.round(Math.max(gw, gh) * 0.07));
+  const kappa = maxW * 0.02 + 1e-6;
+  const chans = [0, 1, 2].map((c) => {
+    const v = new Float32Array(n);
+    for (let i = 0; i < n; i++) v[i] = sp[i * 4 + c];
+    return normalizedBlur(v, wt, gw, gh, r, mean[c], kappa);
+  });
+  const lumS = normalizedBlur(L, wt, gw, gh, r, mean[3], kappa);
+  // razón de color (color / luminosidad) de la piel en cada zona
+  const ratio = chans.map((cc) => {
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i++) out[i] = Math.max(0.4, Math.min(2.2, cc[i] / Math.max(4, lumS[i])));
+    return gaussianishBlur(out, gw, gh, 2);
+  });
+
+  const img = ctx.getImageData(0, 0, cw, ch);
+  const d = img.data;
+  // nivel: la mediana de la piel del modelo pasa a la de la escena
+  const Lm = new Float32Array(cw * ch);
+  const am = new Float32Array(cw * ch);
+  for (let i = 0; i < Lm.length; i++) {
+    Lm[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    am[i] = d[i * 4 + 3] > 240 ? 1 : 0;
+  }
+  const medM = weightedMedian(Lm, am) ?? med;
+  const level = Math.max(0.6, Math.min(1.6, mean[3] / Math.max(10, medM)));
+  const fx = gw / cw;
+  const fy = gh / ch;
+  for (let y = 0; y < ch; y++) {
+    const gy = Math.min(gh - 1, Math.max(0, (y + 0.5) * fy - 0.5));
+    const yA = Math.floor(gy);
+    const yB = Math.min(gh - 1, yA + 1);
+    const ty = gy - yA;
+    for (let x = 0; x < cw; x++) {
+      const i = y * cw + x;
+      const o = i * 4;
+      if (d[o + 3] === 0) continue;
+      const gx = Math.min(gw - 1, Math.max(0, (x + 0.5) * fx - 0.5));
+      const xA = Math.floor(gx);
+      const xB = Math.min(gw - 1, xA + 1);
+      const tx = gx - xA;
+      const lum = Lm[i];
+      const nl = lum * level;
+      // el vello oscuro no toma el color de la piel (ya trae el suyo)
+      const dk = Math.max(darkness(lum / medM), keepColor[i] / 0.85);
+      for (let c = 0; c < 3; c++) {
+        const R = ratio[c];
+        const r0 = (R[yA * gw + xA] * (1 - tx) + R[yA * gw + xB] * tx) * (1 - ty) + (R[yB * gw + xA] * (1 - tx) + R[yB * gw + xB] * tx) * ty;
+        const rr = r0 + (1 - r0) * Math.min(1, dk * 0.85);
+        // d - lum = diferencia de color propia (labios, ojos); 0 en la piel
+        d[o + c] = nl * rr + (d[o + c] - lum) * level;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
 }
 
 /** Capa del rostro (como las de una foto) a partir del modelo reproyectado. */

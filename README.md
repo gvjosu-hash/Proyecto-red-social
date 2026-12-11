@@ -28,6 +28,10 @@ el CDN de Google. Si el detector no se puede cargar, la app sigue funcionando co
 2. **Después la escena:** se detecta la cara de la escena y el modelo se **reproyecta sobre su malla**
    (pose, giro, expresión y forma de esa cara), con la frente fundida hacia la de la escena,
    luz de la escena, fusión Poisson del borde y nitidez igualada.
+   **El modelo se guarda sin color** (solo luminosidad: detalle, rasgos y barba), para que el fondo o el pelo que
+   se cuelan en los bordes de tus fotos no tiñan la piel. Al montar, el color se toma de la **piel de la cara de la
+   escena** zona por zona (ignorando ojos, cejas, boca y barba); los labios conservan su diferencia de color con la
+   piel y los ojos y el vello oscuro su propio color. Después se aplican las luces y sombras de la escena.
    *Conservar tu forma* (65 % por defecto): tu forma 3D se coloca en la pose de la escena y se mezcla con la
    cara de la escena; el contorno siempre sigue a la escena y la boca conserva más su expresión, así tus ojos,
    nariz y boca no se deforman. La *luz de la escena* copia el tono **absoluto y local** de la piel de la escena

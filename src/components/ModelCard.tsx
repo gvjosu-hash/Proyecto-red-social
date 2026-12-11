@@ -65,7 +65,7 @@ export function ModelCard({ model, state, progress, photos, enabled, onEnabled, 
         <div className="min-w-0 text-xs leading-snug">
           <div className={state === 'error' ? 'text-amber-300' : state === 'ready' ? 'text-zinc-100' : 'text-zinc-300'}>{status}</div>
           {state === 'ready' && enabled && (
-            <div className="mt-0.5 text-zinc-500">{applied ? 'Aplicado sobre la cara de la escena.' : 'Elige la escena para aplicarlo.'}</div>
+            <div className="mt-0.5 text-zinc-500">{applied ? 'Aplicado con el color y la luz de la escena.' : 'Elige la escena para aplicarlo.'}</div>
           )}
         </div>
       </div>

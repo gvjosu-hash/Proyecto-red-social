@@ -443,7 +443,7 @@ export default function App() {
   useEffect(() => {
     if (!modelActive || !faceModel || !sceneFace || !bg) return;
     const id = window.setTimeout(() => {
-      const r = renderModel(faceModel, sceneFace, bg.image.naturalWidth, bg.image.naturalHeight, maxLayerDim, modelFidelity / 100);
+      const r = renderModel(faceModel, sceneFace, bg.image.naturalWidth, bg.image.naturalHeight, maxLayerDim, modelFidelity / 100, bg.image);
       if (!r) {
         notify('No se pudo aplicar el modelo a esta cara.');
         return;
