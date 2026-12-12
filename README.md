@@ -9,7 +9,7 @@ Aplicación web de **face swap con IA** de alta calidad: subes una imagen (o un 
 
 > ⚠️ **Uso responsable.** Esta herramienta solo debe usarse con el consentimiento de las personas que aparecen. La API exige confirmar ese consentimiento en cada trabajo (`REQUIRE_CONSENT`), los PNG generados llevan metadatos `AI-Generated: true` y se puede añadir una marca de agua visible (`WATERMARK_TEXT`). Los modelos de InsightFace (buffalo_l, inswapper) tienen **licencia solo para uso no comercial / investigación**.
 
-> 📱 **¿Quieres algo más sencillo?** La carpeta [`local/`](local/) es **FaceSwap Local**, una versión que funciona por completo **dentro del navegador del teléfono**: sin servidor, sin Python, sin subir fotos a ningún sitio. Es la que publica Vercel. Ver [`local/README.md`](local/README.md).
+> 📱 **¿Quieres algo más sencillo?** La carpeta [`local/`](local/) es **Mueca**, una versión que funciona por completo **dentro del navegador del teléfono** (fotos, GIFs y WebP animados): sin servidor, sin Python, sin subir fotos a ningún sitio. Es la que publica Vercel. Ver [`local/README.md`](local/README.md).
 
 ---
 
@@ -161,7 +161,7 @@ Para probar la cola real en local: `redis-server`, luego `QUEUE_MODE=celery uvic
 
 ### Opción C — Interfaz del estudio en Vercel + backend en tu servidor
 
-El `vercel.json` de la raíz publica ahora **FaceSwap Local** (`local/`), que no necesita backend. Si prefieres publicar la interfaz de este estudio (que sí necesita el backend), cambia en Vercel → Settings → Build & Deployment:
+El `vercel.json` de la raíz publica ahora **Mueca** (`local/`), que no necesita backend. Si prefieres publicar la interfaz de este estudio (que sí necesita el backend), cambia en Vercel → Settings → Build & Deployment:
 
 - Install Command: `cd frontend && npm ci`
 - Build Command: `cd frontend && NEXT_OUTPUT=export npm run build`

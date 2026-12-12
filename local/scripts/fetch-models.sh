@@ -11,8 +11,8 @@ CACHE="${MODELS_CACHE:-.models-cache}"   # copia local para no descargar en cada
 mkdir -p "$OUT" "$CACHE"
 # versión/nombre de cada modelo en facefusion-assets
 SOURCES=(models-3.0.0/scrfd_2.5g models-3.0.0/arcface_w600k_r50 models-3.0.0/inswapper_128_fp16 models-3.1.0/xseg_1)
-MODELS=()
-for s in "${SOURCES[@]}"; do MODELS+=("${s#*/}"); done
+# Lo que se publica: el intercambio va con pesos fp16 pero cálculo fp32 (ver fp16-weights-fp32-compute.mjs)
+MODELS=(scrfd_2.5g arcface_w600k_r50 inswapper_128_fp16w xseg_1)
 
 for s in "${SOURCES[@]}"; do
   m="${s#*/}"
@@ -22,6 +22,11 @@ for s in "${SOURCES[@]}"; do
     mv "$CACHE/$m.onnx.part" "$CACHE/$m.onnx"
   fi
 done
+
+if [ ! -s "$CACHE/inswapper_128_fp16w.onnx" ]; then
+  echo "Convirtiendo inswapper_128_fp16 (pesos fp16, cálculo fp32)…"
+  node scripts/fp16-weights-fp32-compute.mjs "$CACHE/inswapper_128_fp16.onnx" "$CACHE/inswapper_128_fp16w.onnx"
+fi
 
 rm -f "$OUT"/*.onnx.part-* "$OUT/models.json"
 json="{"

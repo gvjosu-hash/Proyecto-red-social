@@ -96,3 +96,12 @@ export async function loadModel(name: string, onBytes?: (n: number) => void): Pr
 export async function clearCache() {
   if ("caches" in self) await caches.delete(CACHE);
 }
+
+/** Borra de la caché los modelos que ya no están en el manifiesto (versiones antiguas). */
+export async function pruneCache() {
+  const m = await getManifest();
+  const c = await openCache();
+  if (!c) return;
+  const valid = new Set(Object.values(m).map((e) => new URL(key(e), self.location.origin).href));
+  for (const req of await c.keys()) if (!valid.has(req.url)) await c.delete(req);
+}

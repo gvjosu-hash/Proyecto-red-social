@@ -4,25 +4,53 @@
 //
 //  scrfd_2.5g          detección de caras + 5 puntos
 //  arcface_w600k_r50   identidad (embedding 512)
-//  inswapper_128_fp16  intercambio de cara 128 px (con "pixel boost" opcional)
+//  inswapper_128_fp16w intercambio de cara 128 px (con "pixel boost" opcional)
 //  xseg_1              oclusiones: lo que tapa la cara (botellas, manos, micrófonos…)
 
-import * as ort from "onnxruntime-web/wasm";
-import { loadModel, isCached, modelSize, getManifest, persistent } from "./models";
+import type * as Ort from "onnxruntime-web/wasm";
+import { loadModel, isCached, modelSize, getManifest, persistent, pruneCache } from "./models";
 import {
   type Affine, type Pt, type RGBImage,
   arcfaceTemplate, similarity, warpCrop, toCHW, faceMask, matchColor, pasteBack, l2normalize,
   gaussianBlur, resizeMask,
 } from "./imaging";
 import type { WorkerRequest, WorkerResponse, SceneFace } from "../lib/protocol";
+import { canEncodeWebp, encodeGif, encodeWebp } from "./encode";
 
-// Runtime servido tal cual desde public/ort (copiado en postinstall).
-ort.env.wasm.wasmPaths = "/ort/";
-ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+// ---------------------------------------------------------------- runtime
+// Con GPU compatible (WebGPU: Chrome/Edge en Android y escritorio, Safari 26+) se
+// carga la versión WebGPU de ONNX Runtime y el modelo de intercambio corre en la
+// GPU, muchas veces más rápido. Sin ella, WebAssembly multihilo en la CPU.
+// Forzar para pruebas: ?gpu=off | ?gpu=force (admite GPU emulada por software).
+let ort: typeof Ort;
+let gpu = false;
+
+async function detectGpu(): Promise<boolean> {
+  const mode = self.name; // "gpu-off" | "gpu-force" | otro
+  if (mode === "gpu-off" || !("gpu" in navigator)) return false;
+  try {
+    const adapter = await (navigator as unknown as { gpu: GPU }).gpu.requestAdapter();
+    if (!adapter) return false;
+    const info = adapter.info;
+    const software = /swiftshader|llvmpipe|fallback/i.test(`${info?.architecture} ${info?.description}`) ||
+      (adapter as unknown as { isFallbackAdapter?: boolean }).isFallbackAdapter === true;
+    return mode === "gpu-force" || !software;
+  } catch {
+    return false;
+  }
+}
+
+const ortReady = (async () => {
+  gpu = await detectGpu();
+  ort = gpu ? ((await import("onnxruntime-web/webgpu")) as unknown as typeof Ort) : await import("onnxruntime-web/wasm");
+  // Runtime servido tal cual desde public/ort (copiado en postinstall).
+  ort.env.wasm.wasmPaths = "/ort/";
+  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+})();
 
 const DET = "scrfd_2.5g";
 const ARC = "arcface_w600k_r50";
-const SWAP = "inswapper_128_fp16";
+const SWAP = "inswapper_128_fp16w"; // pesos fp16, cálculo fp32 (funciona en cualquier GPU)
 const EMAP = "inswapper_emap";
 const XSEG = "xseg_1";
 export const HEAVY = [ARC, SWAP, EMAP, XSEG];
@@ -36,10 +64,13 @@ interface Face {
 const post = (msg: WorkerResponse, transfer: Transferable[] = []) => self.postMessage(msg, transfer);
 
 // ---------------------------------------------------------------- sesiones
-const sessions = new Map<string, ort.InferenceSession>();
+const sessions = new Map<string, Ort.InferenceSession>();
+/** Modelos que se benefician de la GPU (el detector es pequeño y va mejor en CPU). */
+const GPU_MODELS = new Set([SWAP, XSEG, ARC]);
+const backends = new Map<string, string>();
 let emap: Float32Array | null = null;
 
-async function session(name: string, id: number, label: string): Promise<ort.InferenceSession> {
+async function session(name: string, id: number, label: string): Promise<Ort.InferenceSession> {
   const s = sessions.get(name);
   if (s) return s;
   // Los dos modelos grandes no caben cómodamente a la vez en un teléfono: uno sale cuando entra el otro.
@@ -57,10 +88,19 @@ async function session(name: string, id: number, label: string): Promise<ort.Inf
     post({ type: "progress", id, label: `Descargando ${label}`, value: got / total });
   });
   post({ type: "progress", id, label: `Preparando ${label}${cached ? "" : " (solo la primera vez)"}…`, value: -1 });
-  const created = await ort.InferenceSession.create(bytes, {
-    executionProviders: ["wasm"],
-    graphOptimizationLevel: "all",
-  });
+  let created: Ort.InferenceSession | null = null;
+  if (gpu && GPU_MODELS.has(name)) {
+    try {
+      created = await ort.InferenceSession.create(bytes, { executionProviders: ["webgpu"], graphOptimizationLevel: "all" });
+      backends.set(name, "webgpu");
+    } catch (e) {
+      console.warn(`[mueca] ${name} no pudo usar la GPU; se usa la CPU`, e);
+    }
+  }
+  if (!created) {
+    created = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+    backends.set(name, "wasm");
+  }
   sessions.set(name, created);
   return created;
 }
@@ -195,64 +235,192 @@ async function occlusionMask(img: RGBImage, kps: Pt[], size: number, id: number)
   return m.map((v) => (Math.min(1, Math.max(0.5, v)) - 0.5) * 2);
 }
 
-async function swap(id: number, faceIdx: number[], boost: number, color: number, occlusion: boolean): Promise<RGBImage> {
-  if (!scene) throw new Error("Primero elige la foto de la escena");
-  const latent = await sourceLatent(id);
+interface SwapOpts {
+  boost: number;
+  color: number;
+  occlusion: boolean;
+}
+
+/** Tiempos acumulados por etapa (ms), para diagnosticar rendimiento. */
+export const stats: Record<string, number> = {};
+const tick = (k: string, t0: number) => (stats[k] = (stats[k] ?? 0) + performance.now() - t0);
+
+class Cancelled extends Error {
+  constructor() {
+    super("Cancelado");
+  }
+}
+let cancelFlag: Int32Array | null = null;
+let cancelMsg = false;
+const cancelled = () => cancelMsg || (!!cancelFlag && Atomics.load(cancelFlag, 0) === 1);
+const resetCancel = () => {
+  cancelMsg = false;
+  if (cancelFlag) Atomics.store(cancelFlag, 0, 0);
+};
+
+/** Cambia una cara de `img` y la pega en `out` (in situ). */
+async function swapFace(
+  img: RGBImage, out: RGBImage, face: Face, latent: Ort.Tensor, opts: SwapOpts, id: number, onTile?: () => void,
+) {
   const sw = await session(SWAP, id, "modelo de intercambio");
-  const out: RGBImage = { width: scene.img.width, height: scene.img.height, data: new Uint8ClampedArray(scene.img.data) };
-  const k = boost, M = 128, size = M * k;
-  const mask = faceMask(size, 0.3, 0);
-  const src = new ort.Tensor("float32", latent, [1, 512]);
-  const steps = faceIdx.length * k * k;
+  const k = opts.boost, M = 128, size = M * k;
+  const m: Affine = similarity(face.kps, arcfaceTemplate(size));
+  const crop = warpCrop(img, m, size);
+  const fake = new Float32Array(size * size * 3);
+  // "pixel boost": k² sub-imágenes entrelazadas de 128 px, cada una por el modelo
+  for (let ty = 0; ty < k; ty++) {
+    for (let tx = 0; tx < k; tx++) {
+      if (cancelled()) throw new Cancelled();
+      const tile = new Float32Array(M * M * 3);
+      for (let y = 0; y < M; y++)
+        for (let x = 0; x < M; x++) {
+          const s = ((y * k + ty) * size + (x * k + tx)) * 3, d = (y * M + x) * 3;
+          tile[d] = crop[s]; tile[d + 1] = crop[s + 1]; tile[d + 2] = crop[s + 2];
+        }
+      const ts = performance.now();
+      const r = await sw.run({
+        [sw.inputNames[0]]: new ort.Tensor("float32", toCHW(tile, M), [1, 3, M, M]),
+        [sw.inputNames[1]]: latent,
+      });
+      tick("swap", ts);
+      const pred = r[sw.outputNames[0]].data as Float32Array;
+      const plane = M * M;
+      for (let y = 0; y < M; y++)
+        for (let x = 0; x < M; x++) {
+          const p = y * M + x, d = ((y * k + ty) * size + (x * k + tx)) * 3;
+          fake[d] = pred[p]; fake[d + 1] = pred[p + plane]; fake[d + 2] = pred[p + 2 * plane];
+        }
+      onTile?.();
+    }
+  }
+  for (let i = 0; i < fake.length; i++) fake[i] = fake[i] < 0 ? 0 : fake[i] > 1 ? 1 : fake[i];
+  let mask = baseMask(size);
+  if (opts.occlusion) {
+    const tx = performance.now();
+    const occ = await occlusionMask(img, face.kps, size, id);
+    tick("xseg", tx);
+    mask = mask.map((v, i) => v * occ[i]);
+  }
+  const tp = performance.now();
+  pasteBack(out, matchColor(fake, crop, mask, opts.color), m, mask, size);
+  tick("blend", tp);
+}
+
+const maskCache = new Map<number, Float32Array>();
+function baseMask(size: number) {
+  let m = maskCache.get(size);
+  if (!m) maskCache.set(size, (m = faceMask(size, 0.3, 0)));
+  return m;
+}
+
+const copyImg = (img: RGBImage): RGBImage => ({ width: img.width, height: img.height, data: new Uint8ClampedArray(img.data) });
+
+async function swap(id: number, faceIdx: number[], opts: SwapOpts): Promise<RGBImage> {
+  if (!scene) throw new Error("Primero elige la foto de la escena");
+  const latent = new ort.Tensor("float32", await sourceLatent(id), [1, 512]);
+  const out = copyImg(scene.img);
+  const steps = faceIdx.length * opts.boost * opts.boost;
   let done = 0;
-  for (const fi of faceIdx) {
+  for (const [n, fi] of faceIdx.entries()) {
     const face = scene.faces[fi];
     if (!face) continue;
-    const m: Affine = similarity(face.kps, arcfaceTemplate(size));
-    const crop = warpCrop(scene.img, m, size);
-    const fake = new Float32Array(size * size * 3);
-    // "pixel boost": k² sub-imágenes entrelazadas de 128 px, cada una por el modelo
-    for (let ty = 0; ty < k; ty++) {
-      for (let tx = 0; tx < k; tx++) {
-        post({ type: "progress", id, label: `Intercambiando cara ${faceIdx.indexOf(fi) + 1} de ${faceIdx.length}…`, value: done / steps });
-        const tile = new Float32Array(M * M * 3);
-        for (let y = 0; y < M; y++)
-          for (let x = 0; x < M; x++) {
-            const s = ((y * k + ty) * size + (x * k + tx)) * 3, d = (y * M + x) * 3;
-            tile[d] = crop[s]; tile[d + 1] = crop[s + 1]; tile[d + 2] = crop[s + 2];
-          }
-        const r = await sw.run({
-          [sw.inputNames[0]]: new ort.Tensor("float32", toCHW(tile, M), [1, 3, M, M]),
-          [sw.inputNames[1]]: src,
-        });
-        const pred = r[sw.outputNames[0]].data as Float32Array;
-        const plane = M * M;
-        for (let y = 0; y < M; y++)
-          for (let x = 0; x < M; x++) {
-            const p = y * M + x, d = ((y * k + ty) * size + (x * k + tx)) * 3;
-            fake[d] = pred[p]; fake[d + 1] = pred[p + plane]; fake[d + 2] = pred[p + 2 * plane];
-          }
-        done++;
-      }
-    }
-    for (let i = 0; i < fake.length; i++) fake[i] = fake[i] < 0 ? 0 : fake[i] > 1 ? 1 : fake[i];
-    let faceMaskI = mask;
-    if (occlusion) {
-      post({ type: "progress", id, label: "Buscando objetos delante de la cara…", value: -1 });
-      const occ = await occlusionMask(scene.img, face.kps, size, id);
-      faceMaskI = mask.map((v, i) => v * occ[i]);
-    }
-    const matched = matchColor(fake, crop, faceMaskI, color);
-    pasteBack(out, matched, m, faceMaskI, size);
+    const label = `Intercambiando cara ${n + 1} de ${faceIdx.length}…`;
+    post({ type: "progress", id, label, value: done / steps });
+    await swapFace(scene.img, out, face, latent, opts, id, () => post({ type: "progress", id, label, value: ++done / steps }));
   }
   return out;
+}
+
+// ---------------------------------------------------------------- animaciones
+let anim: { frames: RGBImage[]; delays: number[] } | null = null;
+
+const iou = (a: Face["bbox"], b: Face["bbox"]) => {
+  const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+  const iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const inter = ix * iy;
+  const area = (r: Face["bbox"]) => (r[2] - r[0]) * (r[3] - r[1]);
+  return inter / (area(a) + area(b) - inter || 1);
+};
+
+/**
+ * Seguimiento: en cada fotograma, cada cara elegida en el primero se asocia a la
+ * detección que más se solapa con su última posición (o, si no se solapa, a la
+ * más cercana dentro de un radio razonable). Si desaparece, ese fotograma se
+ * deja como está y se sigue buscando en los siguientes.
+ */
+function track(prev: Face["bbox"][], faces: Face[]): (Face | null)[] {
+  const used = new Set<number>();
+  return prev.map((p) => {
+    let best = -1, score = 0;
+    faces.forEach((f, i) => {
+      if (used.has(i)) return;
+      let s = iou(p, f.bbox);
+      if (s < 0.15) {
+        const pw = p[2] - p[0];
+        const d = Math.hypot((p[0] + p[2]) / 2 - (f.bbox[0] + f.bbox[2]) / 2, (p[1] + p[3]) / 2 - (f.bbox[1] + f.bbox[3]) / 2);
+        s = d < pw * 0.6 ? 0.1 * (1 - d / (pw * 0.6)) : 0;
+      }
+      if (s > score) (score = s), (best = i);
+    });
+    if (best < 0) return null;
+    used.add(best);
+    return faces[best];
+  });
+}
+
+const fmtTime = (s: number) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`);
+
+async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, format: "gif" | "webp") {
+  if (!anim || !scene) throw new Error("Primero elige la animación");
+  const latent = new ort.Tensor("float32", await sourceLatent(id), [1, 512]);
+  await session(SWAP, id, "modelo de intercambio");
+  const n = anim.frames.length;
+  let boxes = faceIdx.map((i) => scene!.faces[i].bbox);
+  const out: RGBImage[] = [];
+  for (const k of Object.keys(stats)) delete stats[k];
+  const t0 = performance.now();
+  for (let t = 0; t < n; t++) {
+    await new Promise((r) => setTimeout(r)); // deja pasar mensajes (p. ej. cancelar sin SharedArrayBuffer)
+    if (cancelled()) throw new Cancelled();
+    const elapsed = (performance.now() - t0) / 1000;
+    const eta = t > 0 ? ` · quedan ~${fmtTime((elapsed / t) * (n - t))}` : "";
+    post({ type: "progress", id, label: `Fotograma ${t + 1} de ${n}${eta}`, value: t / n });
+    const frame = anim.frames[t];
+    const td = performance.now();
+    const faces = t === 0 ? faceIdx.map((i) => scene!.faces[i]) : track(boxes, await detect(frame, id));
+    tick("detect", td);
+    const res = copyImg(frame);
+    for (const [k, f] of faces.entries()) {
+      if (!f) continue;
+      boxes[k] = f.bbox;
+      await swapFace(frame, res, f, latent, opts, id);
+    }
+    out.push(res);
+  }
+  const ms = performance.now() - t0;
+  const useWebp = format === "webp" && (await canEncodeWebp());
+  const label = `Creando ${useWebp ? "WebP" : "GIF"}…`;
+  const onFrame = (i: number) => post({ type: "progress", id, label, value: (i + 1) / n });
+  const bytes = useWebp ? await encodeWebp(out, anim.delays, onFrame) : await encodeGif(out, anim.delays, onFrame);
+  const te = performance.now() - t0 - ms;
+  console.info("[mueca] tiempos (ms)", JSON.stringify({ backends: Object.fromEntries(backends), ...Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, Math.round(v)])), encode: Math.round(te), total: Math.round(ms) }));
+  return { bytes, mime: useWebp ? "image/webp" : "image/gif", ms, frames: n };
 }
 
 // ---------------------------------------------------------------- mensajes
 self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
   const req = ev.data;
   const id = req.id;
+  if (req.type === "cancel") {
+    cancelMsg = true;
+    return;
+  }
+  if (req.type === "init") {
+    cancelFlag = req.cancelFlag;
+    return;
+  }
   try {
+    await ortReady;
     switch (req.type) {
       case "status": {
         await getManifest();
@@ -260,7 +428,14 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         post({
           type: "result",
           id,
-          data: { cached: !missing.length, persistent, size: await modelSize(missing.length ? missing : HEAVY), partial: missing.length > 0 && missing.length < HEAVY.length, threads: ort.env.wasm.numThreads },
+          data: {
+            cached: !missing.length,
+            persistent,
+            size: await modelSize(missing.length ? missing : HEAVY),
+            partial: missing.length > 0 && missing.length < HEAVY.length,
+            threads: ort.env.wasm.numThreads as number,
+            gpu,
+          },
         });
         break;
       }
@@ -274,6 +449,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
             got += n;
             post({ type: "progress", id, label: "Descargando modelos", value: got / total });
           });
+        await pruneCache();
         post({ type: "result", id, data: null });
         break;
       }
@@ -291,18 +467,35 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       case "scene": {
         const faces = await detect(req.image, id);
         scene = { img: req.image, faces };
+        anim = null;
         const data: SceneFace[] = faces.map((f) => ({ bbox: f.bbox, score: f.score }));
         post({ type: "result", id, data });
         break;
       }
+      case "animScene": {
+        const faces = await detect(req.frames[0], id);
+        scene = { img: req.frames[0], faces };
+        anim = { frames: req.frames, delays: req.delays };
+        const data: SceneFace[] = faces.map((f) => ({ bbox: f.bbox, score: f.score }));
+        post({ type: "result", id, data });
+        break;
+      }
+      case "swapAnim": {
+        resetCancel();
+        const r = await swapAnimation(id, req.faces, req, req.format);
+        post({ type: "result", id, data: r }, [r.bytes.buffer]);
+        break;
+      }
       case "swap": {
+        resetCancel();
         const t0 = performance.now();
-        const img = await swap(id, req.faces, req.boost, req.color, req.occlusion);
+        const img = await swap(id, req.faces, req);
         post({ type: "result", id, data: { width: img.width, height: img.height, data: img.data, ms: performance.now() - t0 } }, [img.data.buffer]);
         break;
       }
     }
   } catch (e) {
+    resetCancel();
     post({ type: "error", id, message: e instanceof Error ? e.message : String(e) });
   }
 };

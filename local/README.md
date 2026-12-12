@@ -1,11 +1,17 @@
-# FaceSwap Local 📱
+# Mueca 😜
 
-Versión **sencilla** del intercambio de caras que funciona **por completo en el navegador** (también en el teléfono). No hay servidor: las fotos nunca salen del dispositivo.
+**Cambia caras en fotos, GIFs y WebP animados**, por completo en el navegador (también en el teléfono). No hay servidor: las fotos nunca salen del dispositivo.
 
 1. Descarga los modelos (una sola vez, ~525 MB; quedan guardados en el navegador).
 2. Añade 1–5 fotos tuyas.
-3. Elige la foto de la escena y toca las caras que quieres cambiar.
-4. **Crear montaje** → mantén pulsado el resultado para ver el original → Guardar / Compartir.
+3. Elige la escena (foto, GIF o WebP animado) y toca las caras que quieres cambiar.
+4. **Crear montaje / Crear GIF** → mantén pulsado el resultado para ver el original → Guardar / Compartir.
+
+## Identidad
+
+- **Nombre:** Mueca (un gesto, una cara… y lo que hacen los GIFs).
+- **Colores:** coral `#FF6A4D` → ámbar `#FFC457` sobre tinta cálida `#100E0D`. Tokens en `src/index.css` (`brand-*`, `sun-*`, `ink-*`).
+- **Logotipo:** cara con media sonrisa torcida (`src/components/Logo.tsx`, `public/icon.svg`).
 
 ## Cómo funciona
 
@@ -13,35 +19,50 @@ Versión **sencilla** del intercambio de caras que funciona **por completo en el
 |---|---|---|
 | Detección de caras + 5 puntos | `scrfd_2.5g` | 3 MB |
 | Identidad (embedding ArcFace, media de tus fotos) | `arcface_w600k_r50` | 174 MB |
-| Intercambio de cara 128 px (o 256 px con "pixel boost") | `inswapper_128_fp16` | 278 MB |
+| Intercambio de cara 128 px (o 256 px con "pixel boost") | `inswapper_128_fp16w` | 278 MB |
 | Oclusiones: lo que tapa la cara (botellas, vasos, manos…) queda por delante | `xseg_1` | 70 MB |
 
-- **ONNX Runtime Web (WebAssembly)** dentro de un Web Worker, así la interfaz no se bloquea. Con las cabeceras COOP/COEP usa hasta 4 hilos.
-- Alineación, máscara de cara (elipse + rampa de frente), igualación de tono en Lab y pegado de vuelta: puerto en JS de `backend/app/pipeline` (`src/worker/imaging.ts`).
-- Los modelos se sirven **desde el mismo dominio** partidos en trozos de 40 MB (GitHub no envía cabeceras CORS) y se guardan con la Cache API. Si el navegador no deja guardarlos (modo incógnito), se usan desde memoria y se vuelven a descargar la próxima vez.
-- **Respetar lo que tapa la cara** (activado por defecto): XSeg analiza la escena original y quita de la máscara lo que está delante de la cara, para que la cara nueva no se dibuje encima de una botella o una mano. Quien ya tenía los modelos solo descarga los 70 MB nuevos.
-- El PNG resultante lleva un chunk de texto `AI-Generated`.
+- **ONNX Runtime Web** dentro de un Web Worker. Si el dispositivo tiene **WebGPU** (Chrome/Edge en Android y escritorio, Safari 26+), los modelos grandes corren en la **GPU**; si no, WebAssembly multihilo en la CPU (hasta 4 hilos gracias a COOP/COEP). Para pruebas: `?gpu=off` o `?gpu=force`.
+- `inswapper_128_fp16w` es el `inswapper_128_fp16` de FaceFusion transformado en el build (`scripts/fp16-weights-fp32-compute.mjs`): **guarda los pesos en fp16** (misma descarga) pero **calcula en fp32**, así funciona en GPUs sin soporte `shader-f16`.
+- Alineación, máscara de cara, igualación de tono en Lab y pegado de vuelta: puerto en JS de `backend/app/pipeline` (`src/worker/imaging.ts`).
+- **Respetar lo que tapa la cara** (activado por defecto): XSeg analiza la escena original y quita de la máscara lo que está delante de la cara.
+- Los modelos se sirven **desde el mismo dominio** partidos en trozos de 40 MB (GitHub no envía cabeceras CORS) y se guardan con la Cache API; las versiones antiguas se borran solas.
+- El resultado lleva una marca de texto `AI-Generated` (chunk `tEXt` en PNG, comentario en GIF).
 
-Comparado con el estudio completo (`backend/` + `frontend/`) **no hay** restauración GFPGAN, segmentación BiSeNet, vídeo ni varias identidades a la vez: es más rápido de poner en marcha pero la calidad es algo menor.
+### GIF y WebP animados
+
+- **Lectura** (`src/lib/anim.ts`): `ImageDecoder` (WebCodecs) cuando existe; si no (Safari), decodificadores propios: GIF con `omggif` y WebP desmontando el contenedor RIFF y decodificando cada fotograma con el navegador. Se respetan duraciones, transparencias y modos de borrado.
+- Límite: **120 fotogramas** (si hay más se reparten, manteniendo la duración total) y **480 px** de lado.
+- Las caras se eligen en el primer fotograma y se **siguen** solas en los demás (solapamiento con la posición anterior).
+- **Salida** (`src/worker/encode.ts`): GIF con `gifenc` (paleta por fotograma) o **WebP animado** montando el contenedor ANIM/ANMF a partir de fotogramas WebP del navegador (Chrome/Android/Edge/Firefox). Por defecto, el mismo formato que la entrada.
+- Botón para **cancelar**; la pantalla no se apaga mientras trabaja (Wake Lock).
 
 ### Rendimiento orientativo
 
-En un ordenador (4 hilos): ~4 s en calidad *Rápida* y ~11 s en *Alta*, incluida la carga de modelos. En un teléfono de gama media cuenta con 3–10× más. Teléfonos con poca RAM (≤ 3 GB) pueden cerrar la pestaña al cargar los modelos.
+| | Foto (Rápida) | GIF 30 fotogramas |
+|---|---|---|
+| Ordenador, CPU 4 hilos | ~5 s | ~100 s |
+| Teléfono con GPU (WebGPU) | segundos | ~1–2 min (estimado) |
+| Teléfono sin GPU | 15–40 s | varios minutos |
+
+El modelo de intercambio es el cuello de botella (~3 s por cara y fotograma en CPU vía WebAssembly). Teléfonos con poca RAM (≤ 3 GB) pueden cerrar la pestaña al cargar los modelos.
+
+Comparado con el estudio completo (`backend/` + `frontend/`) **no hay** restauración GFPGAN ni varias identidades a la vez.
 
 ## Desarrollo
 
 ```bash
 cd local
 npm install            # copia también el runtime WASM a public/ort
-npm run models         # descarga los modelos a public/models (≈525 MB)
+npm run models         # descarga y prepara los modelos en public/models (≈525 MB)
 npm run dev            # http://localhost:5173
 npm run build && npm run preview
 ```
 
-Para probarlo en el teléfono en tu red local: `npm run dev -- --host` y abre `http://IP-del-ordenador:5173`. Fuera de `localhost` sin HTTPS el navegador no ofrece la Cache API ni multihilo: funciona, pero más lento y sin guardar los modelos. En Vercel (HTTPS) va completo.
+Para probarlo en el teléfono en tu red local: `npm run dev -- --host` y abre `http://IP-del-ordenador:5173`. Fuera de `localhost` sin HTTPS el navegador no ofrece la Cache API, WebGPU ni multihilo: funciona, pero más lento. En Vercel (HTTPS) va completo.
 
 ## Publicación en Vercel
 
-El `vercel.json` de la raíz del repositorio ya está configurado: instala `local/`, descarga los modelos en el build (`scripts/fetch-models.sh`), compila y sirve `local/dist` con las cabeceras COOP/COEP. Solo hay que importar el repositorio en Vercel, sin tocar nada más.
+El `vercel.json` de la raíz ya está configurado: instala `local/`, descarga y prepara los modelos en el build (`scripts/fetch-models.sh`), compila y sirve `local/dist` con las cabeceras COOP/COEP.
 
 > ⚠️ Usa la herramienta solo con el consentimiento de las personas que aparecen. Los modelos de InsightFace (inswapper, ArcFace) tienen licencia **solo para uso no comercial / investigación**.

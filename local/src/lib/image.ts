@@ -25,7 +25,7 @@ export async function toPngBlob(img: Img): Promise<Blob> {
   c.height = img.height;
   c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
   const blob = await new Promise<Blob>((r) => c.toBlob((b) => r(b!), "image/png"));
-  return addPngText(blob, "AI-Generated", "FaceSwap Local (imagen modificada con IA)");
+  return addPngText(blob, "AI-Generated", "Mueca (imagen modificada con IA)");
 }
 
 const CRC = (() => {
@@ -56,4 +56,5 @@ async function addPngText(blob: Blob, keyword: string, text: string): Promise<Bl
   return new Blob([png.subarray(0, at), chunk, png.subarray(at)], { type: "image/png" });
 }
 
-export const formatMB = (b: number) => `${Math.round(b / 1e6)} MB`;
+export const formatMB = (b: number, precise = false) =>
+  precise && b < 10e6 ? `${(b / 1e6).toFixed(1).replace(".", ",")} MB` : `${Math.round(b / 1e6)} MB`;

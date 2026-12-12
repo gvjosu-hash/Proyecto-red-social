@@ -1,5 +1,5 @@
 {
-  "name": "faceswap-local",
+  "name": "mueca",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -11,13 +11,16 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "gifenc": "^1.0.3",
     "lucide-react": "^1.90.0",
+    "omggif": "^1.0.10",
     "onnxruntime-web": "^1.31.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@types/omggif": "^1.0.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

@@ -1,12 +1,42 @@
 @import "tailwindcss";
 
+/* Identidad de Mueca: coral + ámbar sobre tinta cálida */
+@theme {
+  --color-ink-50: #f7f5f2;
+  --color-ink-100: #ece8e3;
+  --color-ink-200: #d6d0c9;
+  --color-ink-300: #b5aea6;
+  --color-ink-400: #958d86;
+  --color-ink-500: #756e69;
+  --color-ink-600: #57514e;
+  --color-ink-700: #3b3634;
+  --color-ink-800: #282422;
+  --color-ink-900: #1a1716;
+  --color-ink-950: #100e0d;
+
+  --color-brand-200: #ffd3c7;
+  --color-brand-300: #ffae98;
+  --color-brand-400: #ff8a6b;
+  --color-brand-500: #ff6a4d;
+  --color-brand-600: #ec4d33;
+  --color-brand-700: #c63a24;
+
+  --color-sun-300: #ffd889;
+  --color-sun-400: #ffc457;
+  --color-sun-500: #ffab2e;
+
+  --font-display: ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+}
+
 :root {
   color-scheme: dark;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   -webkit-tap-highlight-color: transparent;
 }
 body {
-  @apply bg-zinc-950 text-zinc-100 antialiased;
+  @apply bg-ink-950 text-ink-50 antialiased;
+  background-image: radial-gradient(60rem 30rem at 50% -10rem, rgb(255 106 77 / 0.12), transparent 70%);
+  background-repeat: no-repeat;
 }
 @keyframes slide {
   0% { transform: translateX(-100%); }
