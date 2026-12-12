@@ -8,14 +8,16 @@ import { useStudio, type ViewMode } from "@/lib/store";
 import { cn, faceColor } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { BackendSetup } from "./BackendSetup";
 
 /** Panel central: target con las caras detectadas, resultado y comparación antes/después. */
 export function Viewport() {
-  const { target, job, view, setView, selectedFace, selectFace, pairs, sources } = useStudio();
+  const { target, job, view, setView, selectedFace, selectFace, pairs, sources, backendDown } = useStudio();
   const done = job?.status === "done" && job.target_id === target?.id;
   const running = job && (job.status === "queued" || job.status === "running");
   const showResult = done && view !== "original";
 
+  if (backendDown) return <BackendSetup />;
   if (!target) return <EmptyState />;
 
   const resultIsVideo = done && job!.kind === "video";

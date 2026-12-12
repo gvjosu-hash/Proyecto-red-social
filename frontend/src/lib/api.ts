@@ -2,7 +2,25 @@
 
 import type { Health, Job, JobCreate, SourceIdentity, TargetMedia, Template } from "./types";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+const BUILD_API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+const STORAGE_KEY = "faceswap.apiUrl";
+
+/**
+ * URL del backend: la que el usuario haya guardado en este navegador (útil en
+ * el móvil o con un túnel) o, si no, la de NEXT_PUBLIC_API_URL al compilar.
+ */
+export let API_URL = BUILD_API_URL;
+if (typeof window !== "undefined") {
+  const saved = window.localStorage.getItem(STORAGE_KEY);
+  if (saved) API_URL = saved;
+}
+
+export function setApiUrl(url: string | null) {
+  const clean = url?.trim().replace(/\/$/, "") ?? "";
+  if (clean) window.localStorage.setItem(STORAGE_KEY, clean);
+  else window.localStorage.removeItem(STORAGE_KEY);
+  API_URL = clean || BUILD_API_URL;
+}
 
 export class ApiError extends Error {
   constructor(

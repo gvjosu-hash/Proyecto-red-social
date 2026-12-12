@@ -21,3 +21,6 @@ data/
 # entorno
 .env
 !.env.example
+
+# export estático del frontend (Vercel)
+frontend/out

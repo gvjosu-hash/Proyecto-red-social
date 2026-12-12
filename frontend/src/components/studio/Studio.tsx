@@ -17,11 +17,15 @@ type MobileTab = "target" | "view" | "faces";
 
 /** Layout tipo estudio: 3 columnas en escritorio, pestañas en móvil. */
 export function Studio() {
-  const { init, error, setError } = useStudio();
+  const { init, error, setError, backendDown } = useStudio();
   const [tab, setTab] = useState<MobileTab>("target");
   useEffect(() => {
     init();
   }, [init]);
+  // sin backend, en el móvil se muestra directamente la ayuda de conexión
+  useEffect(() => {
+    if (backendDown) setTab("view");
+  }, [backendDown]);
 
   return (
     <div className="flex h-dvh flex-col">
@@ -30,7 +34,7 @@ export function Studio() {
         <aside className={cn("min-h-0 overflow-y-auto border-r border-white/[0.06] bg-panel", tab !== "target" && "hidden lg:block")}>
           <TargetPanel />
         </aside>
-        <main className={cn("flex min-h-0 flex-col", tab !== "view" && "hidden lg:flex")}>
+        <main className={cn("flex min-h-0 min-w-0 flex-col", tab !== "view" && "hidden lg:flex")}>
           <div className="min-h-0 flex-1">
             <Viewport />
           </div>
