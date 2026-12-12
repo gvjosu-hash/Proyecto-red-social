@@ -2,7 +2,7 @@
 
 **Cambia caras en fotos, GIFs y WebP animados**, por completo en el navegador (también en el teléfono). No hay servidor: las fotos nunca salen del dispositivo.
 
-1. Descarga los modelos (una sola vez, ~525 MB; quedan guardados en el navegador).
+1. Descarga los modelos (una sola vez, ~540 MB; quedan guardados en el navegador).
 2. Añade 1–5 fotos tuyas.
 3. Elige la escena (foto, GIF o WebP animado) y toca las caras que quieres cambiar.
 4. **Crear montaje / Crear GIF** → mantén pulsado el resultado para ver el original → Guardar / Compartir.
@@ -17,7 +17,7 @@
 
 | Paso | Modelo | Tamaño |
 |---|---|---|
-| Detección de caras + 5 puntos | `scrfd_2.5g` | 3 MB |
+| Detección de caras + 5 puntos (SCRFD 10g) | `retinaface_10g` | 17 MB |
 | Identidad (embedding ArcFace, media de tus fotos) | `arcface_w600k_r50` | 174 MB |
 | Intercambio de cara 128 px (o 256 px con "pixel boost") | `inswapper_128_fp16w` | 278 MB |
 | Oclusiones: lo que tapa la cara (botellas, vasos, manos…) queda por delante | `xseg_1` | 70 MB |
@@ -34,7 +34,11 @@
 
 - **Lectura** (`src/lib/anim.ts`): `ImageDecoder` (WebCodecs) cuando existe; si no (Safari), decodificadores propios: GIF con `omggif` y WebP desmontando el contenedor RIFF y decodificando cada fotograma con el navegador. Se respetan duraciones, transparencias y modos de borrado.
 - Límite: **120 fotogramas** (si hay más se reparten, manteniendo la duración total) y **480 px** de lado.
-- Las caras se eligen en el primer fotograma y se **siguen** solas en los demás (solapamiento con la posición anterior).
+- Las caras se eligen en el primer fotograma y se **siguen** solas en los demás. Para no perderlas (`locateFaces` en el worker):
+  1. detección con umbral bajo (0,3) asociada a la posición anterior;
+  2. si no aparece, nueva búsqueda con zoom alrededor de la última posición (caras pequeñas);
+  3. si sigue perdida, **reidentificación** por parecido (ArcFace) con la cara elegida: vuelve tras salir de plano, quedar tapada o cruzarse con otra persona;
+  4. huecos cortos (≤ 6 fotogramas) se rellenan interpolando la posición.
 - **Fluidez:** *Completa* o *Ligera* (un fotograma de cada dos, misma duración, 2× más rápido; por defecto con más de 40 fotogramas).
 - Los fotogramas **idénticos** al anterior (habituales en GIFs) se reutilizan sin recalcular.
 - **Salida** (`src/worker/encode.ts`): GIF con `gifenc` (paleta por fotograma) o **WebP animado** montando el contenedor ANIM/ANMF a partir de fotogramas WebP del navegador (Chrome/Android/Edge/Firefox). Por defecto, el mismo formato que la entrada.
@@ -57,7 +61,7 @@ Comparado con el estudio completo (`backend/` + `frontend/`) **no hay** restaura
 ```bash
 cd local
 npm install            # copia también el runtime WASM a public/ort
-npm run models         # descarga y prepara los modelos en public/models (≈525 MB)
+npm run models         # descarga y prepara los modelos en public/models (≈540 MB)
 npm run dev            # http://localhost:5173
 npm run build && npm run preview
 ```

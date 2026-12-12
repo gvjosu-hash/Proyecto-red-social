@@ -2,7 +2,7 @@
 // Motor de intercambio de caras que corre por completo en el navegador
 // (ONNX Runtime Web / WebAssembly) dentro de un Web Worker.
 //
-//  scrfd_2.5g          detección de caras + 5 puntos
+//  retinaface_10g      detección de caras + 5 puntos (SCRFD 10g)
 //  arcface_w600k_r50   identidad (embedding 512)
 //  inswapper_128_fp16w intercambio de cara 128 px (con "pixel boost" opcional)
 //  xseg_1              oclusiones: lo que tapa la cara (botellas, manos, micrófonos…)
@@ -49,12 +49,12 @@ const ortReady = (async () => {
   ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
 })();
 
-const DET = "scrfd_2.5g";
+const DET = "retinaface_10g"; // SCRFD 10g: bastante más fiable que el 2.5g con caras pequeñas, giradas o borrosas
 const ARC = "arcface_w600k_r50";
 const SWAP = "inswapper_128_fp16w"; // pesos fp16, cálculo fp32 (funciona en cualquier GPU)
 const EMAP = "inswapper_emap";
 const XSEG = "xseg_1";
-export const HEAVY = [ARC, SWAP, EMAP, XSEG];
+export const HEAVY = [DET, ARC, SWAP, EMAP, XSEG];
 
 interface Face {
   bbox: [number, number, number, number];
@@ -119,17 +119,23 @@ async function getEmap(): Promise<Float32Array> {
 // ---------------------------------------------------------------- detección
 const DET_SIZE = 640;
 
-async function detect(img: RGBImage, id: number): Promise<Face[]> {
+/**
+ * Detecta caras con puntuación ≥ `thr`. Con `rect` [x0, y0, x1, y1] solo mira esa
+ * zona, ampliada a 640 px: así se encuentran caras pequeñas cerca de donde estaban.
+ */
+async function detect(img: RGBImage, id: number, thr = 0.5, rect?: [number, number, number, number]): Promise<Face[]> {
   const det = await session(DET, id, "detector");
-  const scale = DET_SIZE / Math.max(img.width, img.height);
-  const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+  const [rx, ry, rx1, ry1] = rect ?? [0, 0, img.width, img.height];
+  const rw = rx1 - rx, rh = ry1 - ry;
+  const scale = DET_SIZE / Math.max(rw, rh);
+  const w = Math.round(rw * scale), h = Math.round(rh * scale);
   const canvas = new OffscreenCanvas(DET_SIZE, DET_SIZE);
   const ctx = canvas.getContext("2d")!;
   ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, DET_SIZE, DET_SIZE);
   const bmp = await createImageBitmap(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height));
   ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(bmp, 0, 0, w, h);
+  ctx.drawImage(bmp, rx, ry, rw, rh, 0, 0, w, h);
   bmp.close();
   const px = ctx.getImageData(0, 0, DET_SIZE, DET_SIZE).data;
   const plane = DET_SIZE * DET_SIZE;
@@ -147,15 +153,18 @@ async function detect(img: RGBImage, id: number): Promise<Face[]> {
     const fw = DET_SIZE / stride;
     for (let a = 0; a < scores.length; a++) {
       const sc = scores[a];
-      if (sc < 0.5) continue;
+      if (sc < thr) continue;
       const loc = Math.floor(a / 2);
       const cx = (loc % fw) * stride, cy = Math.floor(loc / fw) * stride;
       const b = boxes.subarray(a * 4, a * 4 + 4);
       const k = kps.subarray(a * 10, a * 10 + 10);
       faces.push({
         score: sc,
-        bbox: [(cx - b[0] * stride) / scale, (cy - b[1] * stride) / scale, (cx + b[2] * stride) / scale, (cy + b[3] * stride) / scale],
-        kps: [0, 1, 2, 3, 4].map((j) => [(cx + k[j * 2] * stride) / scale, (cy + k[j * 2 + 1] * stride) / scale] as Pt),
+        bbox: [
+          rx + (cx - b[0] * stride) / scale, ry + (cy - b[1] * stride) / scale,
+          rx + (cx + b[2] * stride) / scale, ry + (cy + b[3] * stride) / scale,
+        ],
+        kps: [0, 1, 2, 3, 4].map((j) => [rx + (cx + k[j * 2] * stride) / scale, ry + (cy + k[j * 2 + 1] * stride) / scale] as Pt),
       });
     }
   });
@@ -189,18 +198,23 @@ const sources = new Map<string, { img: RGBImage; face: Face }>();
 let identity: { key: string; latent: Float32Array } | null = null;
 let scene: { img: RGBImage; faces: Face[] } | null = null;
 
+/** Embedding ArcFace normalizado de una cara (5 puntos) de `img`. */
+async function embedFace(img: RGBImage, kps: Pt[], id: number): Promise<Float32Array> {
+  const arc = await session(ARC, id, "modelo de identidad");
+  const crop = toCHW(warpCrop(img, similarity(kps, arcfaceTemplate(112)), 112), 112, 0.5, 0.5); // (x·255 − 127.5) / 127.5
+  const r = await arc.run({ [arc.inputNames[0]]: new ort.Tensor("float32", crop, [1, 3, 112, 112]) });
+  return l2normalize(r[arc.outputNames[0]].data as Float32Array);
+}
+const dot = (a: Float32Array, b: Float32Array) => a.reduce((s, v, i) => s + v * b[i], 0);
+
 async function sourceLatent(id: number): Promise<Float32Array> {
   const keys = [...sources.keys()].sort().join("|");
   if (identity?.key === keys) return identity.latent;
   if (!sources.size) throw new Error("Añade al menos una foto tuya con la cara visible");
-  const arc = await session(ARC, id, "modelo de identidad");
   post({ type: "progress", id, label: "Aprendiendo tu cara…", value: -1 });
   const sum = new Float32Array(512);
   for (const { img, face } of sources.values()) {
-    const m = similarity(face.kps, arcfaceTemplate(112));
-    const crop = toCHW(warpCrop(img, m, 112), 112, 0.5, 0.5); // (x·255 − 127.5) / 127.5
-    const r = await arc.run({ [arc.inputNames[0]]: new ort.Tensor("float32", crop, [1, 3, 112, 112]) });
-    const emb = l2normalize(r[arc.outputNames[0]].data as Float32Array);
+    const emb = await embedFace(img, face.kps, id);
     for (let i = 0; i < 512; i++) sum[i] += emb[i];
   }
   const emb = l2normalize(sum);
@@ -444,6 +458,103 @@ function track(prev: Face["bbox"][], faces: Face[]): (Face | null)[] {
 
 const fmtTime = (s: number) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`);
 
+const boxOf = (k: Pt[]): Face["bbox"] => {
+  const xs = k.map((p) => p[0]), ys = k.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const w = (x1 - x0) * 0.9, h = (y1 - y0) * 0.9;
+  return [x0 - w, y0 - h, x1 + w, y1 + h * 0.8];
+};
+
+/**
+ * Posición (5 puntos) de cada cara elegida en cada fotograma, o null si no se
+ * encuentra. Para no perder la cara:
+ *   1. detección completa con umbral 0,3 y asociación a la última posición;
+ *   2. si no aparece, se busca de nuevo con zoom alrededor de la última posición;
+ *   3. si lleva perdida algún fotograma, se reidentifica por parecido (ArcFace) con la
+ *      cara elegida en el primer fotograma: vuelve tras salir de plano o cruzarse;
+ *   4. huecos de hasta 6 fotogramas entre dos detecciones se rellenan interpolando
+ *      (y hasta 2 al final, manteniendo la última posición).
+ */
+async function locateFaces(id: number, frames: RGBImage[], start: Face[]): Promise<(Pt[] | null)[][]> {
+  const n = frames.length;
+  const tracks: (Pt[] | null)[][] = start.map((f) => [f.kps]);
+  const boxes = start.map((f) => f.bbox);
+  const refs = await Promise.all(start.map((f) => embedFace(frames[0], f.kps, id)));
+  const lost = start.map(() => 0);
+  let roi = 0, filled = 0, reid = 0;
+  for (let t = 1; t < n; t++) {
+    if (t % 4 === 1) {
+      await new Promise((r) => setTimeout(r));
+      if (cancelled()) throw new Cancelled();
+      post({ type: "progress", id, label: "Buscando la cara en cada fotograma…", value: t / n });
+    }
+    if (sameImage(frames[t], frames[t - 1])) {
+      tracks.forEach((tr) => tr.push(tr[t - 1]));
+      continue;
+    }
+    const td = performance.now();
+    const all = await detect(frames[t], id, 0.3);
+    const found = track(boxes, all);
+    for (const [k, f] of found.entries()) {
+      let face = f;
+      if (!face) {
+        const b = boxes[k];
+        const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+        const half = Math.max(b[2] - b[0], b[3] - b[1]) * 1.6;
+        const W = frames[t].width, H = frames[t].height;
+        const rect: [number, number, number, number] = [
+          Math.max(0, Math.floor(cx - half)), Math.max(0, Math.floor(cy - half)),
+          Math.min(W, Math.ceil(cx + half)), Math.min(H, Math.ceil(cy + half)),
+        ];
+        if (rect[2] - rect[0] > 8 && rect[3] - rect[1] > 8) {
+          face = track([b], await detect(frames[t], id, 0.3, rect))[0];
+          if (face) roi++;
+        }
+      }
+      if (!face) {
+        // reidentificación: la cara más parecida a la elegida, entre las que no son de otra pista
+        let best: Face | null = null, bestSim = 0.4;
+        for (const cand of all) {
+          if (cand.score < 0.5 || found.includes(cand)) continue;
+          const sim = dot(await embedFace(frames[t], cand.kps, id), refs[k]);
+          if (sim > bestSim) (bestSim = sim), (best = cand);
+        }
+        if (best) {
+          face = best;
+          reid++;
+        }
+      }
+      if (face) {
+        boxes[k] = face.bbox;
+        lost[k] = 0;
+      } else lost[k]++;
+      tracks[k].push(face ? face.kps : null);
+    }
+    tick("detect", td);
+  }
+  for (const tr of tracks) {
+    for (let t = 1; t < n; t++) {
+      if (tr[t]) continue;
+      let a = t - 1;
+      while (a >= 0 && !tr[a]) a--;
+      let b = t + 1;
+      while (b < n && !tr[b]) b++;
+      if (a >= 0 && b < n && b - a <= 7) {
+        const w = (t - a) / (b - a);
+        tr[t] = tr[a]!.map((p, j) => [p[0] * (1 - w) + tr[b]![j][0] * w, p[1] * (1 - w) + tr[b]![j][1] * w] as Pt);
+        filled++;
+      } else if (a >= 0 && b >= n && t - a <= 2) {
+        tr[t] = tr[a];
+        filled++;
+      }
+    }
+  }
+  stats.roi = roi;
+  stats.filled = filled;
+  stats.reid = reid;
+  return tracks;
+}
+
 const sameImage = (a: RGBImage, b: RGBImage) => {
   if (a.width !== b.width || a.height !== b.height) return false;
   const x = new Uint32Array(a.data.buffer, a.data.byteOffset, a.data.length / 4);
@@ -455,7 +566,6 @@ const sameImage = (a: RGBImage, b: RGBImage) => {
 async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, format: "gif" | "webp", step: number) {
   if (!anim || !scene) throw new Error("Primero elige la animación");
   const latent = new ort.Tensor("float32", await sourceLatent(id), [1, 512]);
-  await session(SWAP, id, "modelo de intercambio");
   // "Fluidez": con step = 2 se procesa un fotograma de cada dos y cada uno dura lo que los dos.
   const idx: number[] = [];
   for (let i = 0; i < anim.frames.length; i += step) idx.push(i);
@@ -467,14 +577,20 @@ async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, form
   });
   const n = frames.length;
   let reused = 0;
-  let boxes = faceIdx.map((i) => scene!.faces[i].bbox);
   const out: RGBImage[] = [];
   for (const k of Object.keys(stats)) delete stats[k];
   const t0 = performance.now();
+
+  // ---- 1ª pasada: localizar cada cara elegida en todos los fotogramas
+  const kps = await locateFaces(id, frames, faceIdx.map((i) => scene!.faces[i]));
+  await session(SWAP, id, "modelo de intercambio"); // sustituye al de identidad en memoria
+  const tDetect = performance.now();
+
+  // ---- 2ª pasada: intercambiar
   for (let t = 0; t < n; t++) {
     await new Promise((r) => setTimeout(r)); // deja pasar mensajes (p. ej. cancelar sin SharedArrayBuffer)
     if (cancelled()) throw new Cancelled();
-    const elapsed = (performance.now() - t0) / 1000;
+    const elapsed = (performance.now() - tDetect) / 1000;
     const eta = t > 0 ? ` · quedan ~${fmtTime((elapsed / t) * (n - t))}` : "";
     post({ type: "progress", id, label: `Fotograma ${t + 1} de ${n}${eta}`, value: t / n });
     const frame = frames[t];
@@ -484,17 +600,14 @@ async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, form
       reused++;
       continue;
     }
-    const td = performance.now();
-    const faces = t === 0 ? faceIdx.map((i) => scene!.faces[i]) : track(boxes, await detect(frame, id));
-    tick("detect", td);
     const res = copyImg(frame);
-    for (const [k, f] of faces.entries()) {
-      if (!f) continue;
-      boxes[k] = f.bbox;
-      await swapFace(frame, res, f, latent, opts, id);
+    for (const tr of kps) {
+      const k = tr[t];
+      if (k) await swapFace(frame, res, { bbox: boxOf(k), score: 1, kps: k }, latent, opts, id);
     }
     out.push(res);
   }
+  stats.missing = kps.flat().filter((k) => !k).length;
   const ms = performance.now() - t0;
   const useWebp = format === "webp" && (await canEncodeWebp());
   const label = `Creando ${useWebp ? "WebP" : "GIF"}…`;

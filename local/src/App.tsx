@@ -261,7 +261,7 @@ export default function App() {
                 <>
                   <h2 className="font-medium">Descarga los modelos de IA (una sola vez)</h2>
                   <p className="mt-1 text-sm text-ink-400">
-                    Son unos {models ? formatMB(models.size) : "525 MB"}. Mejor con Wi-Fi. Quedan guardados en el navegador para las
+                    Son unos {models ? formatMB(models.size) : "540 MB"}. Mejor con Wi-Fi. Quedan guardados en el navegador para las
                     próximas veces y nada de lo que hagas sale de tu teléfono.
                   </p>
                 </>
