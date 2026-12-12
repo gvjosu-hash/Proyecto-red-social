@@ -9,6 +9,8 @@ Aplicación web de **face swap con IA** de alta calidad: subes una imagen (o un 
 
 > ⚠️ **Uso responsable.** Esta herramienta solo debe usarse con el consentimiento de las personas que aparecen. La API exige confirmar ese consentimiento en cada trabajo (`REQUIRE_CONSENT`), los PNG generados llevan metadatos `AI-Generated: true` y se puede añadir una marca de agua visible (`WATERMARK_TEXT`). Los modelos de InsightFace (buffalo_l, inswapper) tienen **licencia solo para uso no comercial / investigación**.
 
+> 📱 **¿Quieres algo más sencillo?** La carpeta [`local/`](local/) es **FaceSwap Local**, una versión que funciona por completo **dentro del navegador del teléfono**: sin servidor, sin Python, sin subir fotos a ningún sitio. Es la que publica Vercel. Ver [`local/README.md`](local/README.md).
+
 ---
 
 ## 1. Arquitectura
@@ -157,16 +159,19 @@ npm run dev                                  # http://localhost:3000
 
 Para probar la cola real en local: `redis-server`, luego `QUEUE_MODE=celery uvicorn …` y en otra terminal `QUEUE_MODE=celery celery -A app.worker worker --concurrency=1`.
 
-### Opción C — Interfaz en Vercel + backend en tu servidor
+### Opción C — Interfaz del estudio en Vercel + backend en tu servidor
 
-Vercel **solo puede publicar la interfaz** (el backend necesita Python, ~1,3 GB de modelos y, a ser posible, GPU).
+El `vercel.json` de la raíz publica ahora **FaceSwap Local** (`local/`), que no necesita backend. Si prefieres publicar la interfaz de este estudio (que sí necesita el backend), cambia en Vercel → Settings → Build & Deployment:
 
-1. El `vercel.json` de la raíz ya le dice a Vercel que compile `frontend/` como sitio estático (`NEXT_OUTPUT=export` → `frontend/out`). No hace falta tocar la configuración del proyecto.
-2. Levanta el backend en una máquina con Docker (VPS o servidor con GPU, o tu ordenador) y publícalo con **HTTPS**: una página `https://…vercel.app` no puede llamar a un backend `http://` (contenido mixto). Para pruebas sirve un túnel, por ejemplo `cloudflared tunnel --url http://localhost:8000`.
-3. En el backend añade el dominio de Vercel a `CORS_ORIGINS`, por ejemplo `["https://mi-app.vercel.app"]`.
-4. Indica la URL del backend de una de dos formas:
-   - variable `NEXT_PUBLIC_API_URL` en Vercel (Settings → Environment Variables) y vuelve a desplegar, o
-   - directamente en la web: si no hay conexión aparece la pantalla *No hay conexión con el servidor de IA*, donde se escribe la URL. Se guarda en ese navegador.
+- Install Command: `cd frontend && npm ci`
+- Build Command: `cd frontend && NEXT_OUTPUT=export npm run build`
+- Output Directory: `frontend/out`
+
+Después:
+
+1. Levanta el backend en una máquina con Docker (VPS o servidor con GPU, o tu ordenador) y publícalo con **HTTPS**: una página `https://…vercel.app` no puede llamar a un backend `http://` (contenido mixto). Para pruebas sirve un túnel, por ejemplo `cloudflared tunnel --url http://localhost:8000`.
+2. En el backend añade el dominio de Vercel a `CORS_ORIGINS`, por ejemplo `["https://mi-app.vercel.app"]`.
+3. Indica la URL del backend con la variable `NEXT_PUBLIC_API_URL` en Vercel, o escríbela en la pantalla *No hay conexión con el servidor de IA* (se guarda en ese navegador).
 
 > En un móvil `localhost` es el propio móvil. Para probar en la misma Wi-Fi usa la IP del ordenador (`http://192.168.x.x:8000`) abriendo el frontend también por HTTP en esa IP.
 

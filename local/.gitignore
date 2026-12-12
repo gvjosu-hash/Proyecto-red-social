@@ -1,0 +1,6 @@
+node_modules
+dist
+public/models/*
+!public/models/inswapper_emap.bin
+.models-cache
+public/ort
