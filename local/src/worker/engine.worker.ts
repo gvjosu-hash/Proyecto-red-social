@@ -7,6 +7,8 @@
 //  inswapper_128_fp16w intercambio de cara 128 px (con "pixel boost" opcional)
 //  xseg_1              oclusiones: lo que tapa la cara (botellas, manos, micrófonos…)
 //  bisenet_resnet_18   segmentación facial: localiza los lentes de la escena para conservarlos
+//  e4e_encoder_int8    codificador: la foto de cada padre → su "modelo" (latente W+) del generador
+//  sg2_mapping/synthesis  generador de caras StyleGAN2: fusiona los modelos y crea al niño/a desde cero
 
 import type * as Ort from "onnxruntime-web/wasm";
 import { loadModel, isCached, modelSize, getManifest, persistent, pruneCache } from "./models";
@@ -58,7 +60,14 @@ const SWAP = "inswapper_128_fp16w"; // pesos fp16, cálculo fp32 (funciona en cu
 const EMAP = "inswapper_emap";
 const XSEG = "xseg_1";
 const PARSER = "bisenet_resnet_18";
+const GEN_MAP = "sg2_mapping_fp16w";
+const GEN_SYN = "sg2_synthesis_fp16w";
+const ENC = "e4e_encoder_int8";
+const ENC_DATA = "e4e_encoder_int8_data"; // pesos del codificador (archivo de datos externo del grafo)
+const BABY_FIT = "baby_latent"; // direcciones de edad y sexo del generador (ver scripts/stylegan)
 export const HEAVY = [DET, ARC, SWAP, EMAP, XSEG, PARSER];
+/** Modo bebé "desde cero": se descargan la primera vez que se usa (~350 MB). */
+const BABY_MODELS = [ENC, ENC_DATA, GEN_MAP, GEN_SYN, BABY_FIT];
 
 interface Face {
   bbox: [number, number, number, number];
@@ -83,31 +92,35 @@ async function session(name: string, id: number, label: string): Promise<Ort.Inf
   const s = sessions.get(name);
   if (s) return s;
   // Los dos modelos grandes no caben cómodamente a la vez en un teléfono: uno sale cuando entra el otro.
-  for (const heavy of [ARC, SWAP]) {
-    if (name !== DET && name !== XSEG && heavy !== name && sessions.has(heavy)) {
+  for (const heavy of [ARC, SWAP, GEN_SYN, ENC]) {
+    if (name !== DET && name !== XSEG && name !== GEN_MAP && heavy !== name && sessions.has(heavy)) {
       await sessions.get(heavy)!.release();
       sessions.delete(heavy);
     }
   }
-  const total = await modelSize([name]);
-  const cached = await isCached(name);
+  const files = name === ENC ? [ENC, ENC_DATA] : [name];
+  const total = await modelSize(files);
+  const cached = (await Promise.all(files.map(isCached))).every(Boolean);
   let got = 0;
-  const bytes = await loadModel(name, (n) => {
+  const onBytes = (n: number) => {
     got += n;
     post({ type: "progress", id, label: `Descargando ${label}`, value: got / total });
-  });
+  };
+  const bytes = await loadModel(name, onBytes);
+  // El grafo del codificador lleva los pesos en un archivo aparte
+  const extra = name === ENC ? { externalData: [{ path: "e4e_encoder_int8.onnx.data", data: await loadModel(ENC_DATA, onBytes) }] } : {};
   post({ type: "progress", id, label: `Preparando ${label}${cached ? "" : " (solo la primera vez)"}…`, value: -1 });
   let created: Ort.InferenceSession | null = null;
   if (gpu && GPU_MODELS.has(name)) {
     try {
-      created = await ort.InferenceSession.create(bytes, { executionProviders: ["webgpu"], graphOptimizationLevel: "all" });
+      created = await ort.InferenceSession.create(bytes, { executionProviders: ["webgpu"], graphOptimizationLevel: "all", ...extra });
       backends.set(name, "webgpu");
     } catch (e) {
       console.warn(`[mueca] ${name} no pudo usar la GPU; se usa la CPU`, e);
     }
   }
   if (!created) {
-    created = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+    created = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"], graphOptimizationLevel: "all", ...extra });
     backends.set(name, "wasm");
   }
   sessions.set(name, created);
@@ -518,6 +531,118 @@ async function swap(id: number, faceIdx: number[], opts: SwapOpts): Promise<RGBI
   return out;
 }
 
+
+// ---------------------------------------------------------------- bebé generado
+/**
+ * Modo bebé "desde cero" (como los "BabyGAN"):
+ *  1. el codificador e4e convierte cada foto de cada padre en su latente W+ del
+ *     generador StyleGAN2 (18 × 512: su "modelo" de cara); se promedian sus fotos;
+ *  2. se fusionan los dos modelos (deslizador);
+ *  3. se le da un poco de azar en las capas finas (pelo, ojos, tono: "hermanos");
+ *  4. se fija la edad y el sexo con direcciones aprendidas offline;
+ *  5. el generador crea la imagen del niño/a.
+ * baby_latent.bin: avg[512] · edad[512] · sexo[512] · niño · hombre  (float32)
+ * edad / sexo: direcciones unitarias (niño − adulto, hombre − mujer) en W; niño /
+ * hombre: posición media de los niños y de los hombres a lo largo de cada una.
+ */
+let babyFit: { avg: Float32Array; age: Float32Array; sex: Float32Array; kid: number; male: number } | null = null;
+async function getBabyFit() {
+  if (!babyFit) {
+    const b = await loadModel(BABY_FIT);
+    const f = new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+    babyFit = { avg: f.subarray(0, 512), age: f.subarray(512, 1024), sex: f.subarray(1024, 1536), kid: f[1536], male: f[1537] };
+  }
+  return babyFit;
+}
+function gaussian(seed: number): Float32Array {
+  let a = seed >>> 0 || 1;
+  const rnd = () => ((a = (a * 1664525 + 1013904223) >>> 0) + 0.5) / 4294967296;
+  const z = new Float32Array(512);
+  for (let i = 0; i < 512; i += 2) {
+    const r = Math.sqrt(-2 * Math.log(rnd())), t = 2 * Math.PI * rnd();
+    z[i] = r * Math.cos(t);
+    z[i + 1] = r * Math.sin(t);
+  }
+  return z;
+}
+
+/** Puntos de la alineación FFHQ (con la que se entrenaron StyleGAN y e4e), en [0, 1]. */
+const FFHQ: Pt[] = [[0.3769, 0.4686], [0.6229, 0.4691], [0.5012, 0.6133], [0.3931, 0.7254], [0.6115, 0.7249]];
+const latentCache = new Map<Group, { key: string; w: Float32Array }>();
+
+/** "Modelo" de cara de una persona: media de los latentes W+ de sus fotos. */
+async function groupLatent(group: "a" | "b", id: number): Promise<Float32Array> {
+  const list = [...sources.entries()].filter(([, s]) => s.group === group).sort(([a], [b]) => (a < b ? -1 : 1));
+  if (!list.length) throw new Error("Añade una foto con la cara visible de cada persona");
+  const key = list.map(([k]) => k).join("|");
+  const hit = latentCache.get(group);
+  if (hit?.key === key) return hit.w;
+  const enc = await session(ENC, id, "modelo de bebés");
+  const sum = new Float32Array(18 * 512);
+  for (const [n, [, { img, face }]] of list.entries()) {
+    if (cancelled()) throw new Cancelled();
+    post({ type: "progress", id, label: `Analizando la cara de la persona ${group === "a" ? 1 : 2}${list.length > 1 ? ` (${n + 1}/${list.length})` : ""}…`, value: -1 });
+    await new Promise((r) => setTimeout(r));
+    const crop = toCHW(warpCrop(img, similarity(face.kps, FFHQ.map(([x, y]) => [x * 256, y * 256] as Pt)), 256), 256, 0.5, 0.5);
+    const r = await enc.run({ [enc.inputNames[0]]: new ort.Tensor("float32", crop, [1, 3, 256, 256]) });
+    const w = r[enc.outputNames[0]].data as Float32Array;
+    for (let i = 0; i < w.length; i++) sum[i] += w[i] / list.length;
+  }
+  latentCache.set(group, { key, w: sum });
+  return sum;
+}
+
+export interface BabyGenOpts {
+  mix: number;
+  sex: "boy" | "girl";
+  age: number;
+  seed: number;
+}
+const BABY_RANDOM = 0.18; // azar en las capas finas: variedad entre "hermanos"
+const BABY_RANDOM_FROM = 4; // las capas 0-3 (forma de la cara, pose) quedan como las de los padres
+
+/** Crea la imagen del niño/a desde cero a partir de los dos padres. */
+async function generateBaby(id: number, o: BabyGenOpts): Promise<RGBImage> {
+  const fit = await getBabyFit();
+  const wa = await groupLatent("a", id);
+  const wb = await groupLatent("b", id);
+  await sessions.get(ENC)?.release(); // libera memoria para el generador
+  sessions.delete(ENC);
+  post({ type: "progress", id, label: "Imaginando a su bebé…", value: -1 });
+  const map = await session(GEN_MAP, id, "generador de caras");
+  const zr = await map.run({ [map.inputNames[0]]: new ort.Tensor("float32", gaussian(o.seed), [1, 512]) });
+  const wr = zr[map.outputNames[0]].data as Float32Array;
+  const m = Math.min(1, Math.max(0, o.mix));
+  const sexPos = (o.sex === "boy" ? 1 : -1) * Math.abs(fit.male);
+  // Con el mismo empuje las niñas parecen más pequeñas que los niños: se compensa
+  const ageK = o.age * (o.sex === "girl" ? 0.82 : 1);
+  const wplus = new Float32Array(18 * 512);
+  const x = new Float32Array(512);
+  for (let l = 0; l < 18; l++) {
+    for (let j = 0; j < 512; j++) {
+      const k = l * 512 + j;
+      x[j] = m * wa[k] + (1 - m) * wb[k] - fit.avg[j] + (l >= BABY_RANDOM_FROM ? BABY_RANDOM * (wr[j] - fit.avg[j]) : 0);
+    }
+    // edad y sexo: se quita lo que hubiera en esas direcciones y se pone el valor buscado
+    const pa = dot(x, fit.age), ps = dot(x, fit.sex);
+    for (let j = 0; j < 512; j++) wplus[l * 512 + j] = fit.avg[j] + x[j] + (ageK * fit.kid - pa) * fit.age[j] + (sexPos - ps) * fit.sex[j];
+  }
+  const syn = await session(GEN_SYN, id, "generador de caras");
+  post({ type: "progress", id, label: "Imaginando a su bebé…", value: -1 });
+  await new Promise((r) => setTimeout(r));
+  if (cancelled()) throw new Cancelled();
+  const r = await syn.run({ [syn.inputNames[0]]: new ort.Tensor("float32", wplus, [1, 18, 512]) });
+  const t = r[syn.outputNames[0]];
+  const [H, W] = [t.dims[2], t.dims[3]];
+  const d = t.data as Float32Array;
+  const img: RGBImage = { width: W, height: H, data: new Uint8ClampedArray(W * H * 4) };
+  for (let p = 0; p < W * H; p++) {
+    for (let c = 0; c < 3; c++) img.data[p * 4 + c] = (d[c * W * H + p] + 1) * 127.5;
+    img.data[p * 4 + 3] = 255;
+  }
+  return img;
+}
+
 // ---------------------------------------------------------------- animaciones
 let anim: { frames: RGBImage[]; delays: number[] } | null = null;
 
@@ -748,6 +873,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
             size: await modelSize(missing.length ? missing : HEAVY),
             partial: missing.length > 0 && missing.length < HEAVY.length,
             threads: ort.env.wasm.numThreads as number,
+            babyMissing: await modelSize((await Promise.all(BABY_MODELS.map(async (n) => ((await isCached(n)) ? null : n)))).filter((n): n is string => !!n)),
             gpu,
           },
         });
@@ -784,6 +910,13 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         anim = null;
         const data: SceneFace[] = faces.map((f) => ({ bbox: f.bbox, score: f.score }));
         post({ type: "result", id, data });
+        break;
+      }
+      case "babyGen": {
+        resetCancel();
+        const t0 = performance.now();
+        const img = await generateBaby(id, req);
+        post({ type: "result", id, data: { width: img.width, height: img.height, data: img.data, ms: performance.now() - t0 } }, [img.data.buffer]);
         break;
       }
       case "animScene": {

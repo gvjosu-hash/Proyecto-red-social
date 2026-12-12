@@ -37,6 +37,8 @@ interface Result {
   ms: number;
   ext: "png" | "gif" | "webp";
   frames?: number;
+  /** bebé creado desde cero: no hay original con el que comparar */
+  generated?: boolean;
 }
 
 const MAX_SOURCES = 5;
@@ -47,6 +49,14 @@ const MAX_PARENT = 3;
  * adulto, como barba), por eso es tan estrecho.
  */
 const MIX = [0.58, 0.54, 0.5, 0.46, 0.42];
+/** Edades del generador: factor sobre la "edad media de niño" que aprendió (más alto = más pequeño). */
+const AGES = [
+  { t: "Bebé", d: "~1-2 años", v: 1.5 },
+  { t: "Pequeño", d: "~4 años", v: 1.1 },
+  { t: "Mayor", d: "~8 años", v: 0.8 },
+];
+/** Modo "desde cero": se mezclan los modelos de cara completos, el efecto es gradual. */
+const MIX_GEN = [0.8, 0.65, 0.5, 0.35, 0.2];
 const MIX_LABEL = ["Mucho más a la persona 1", "Algo más a la persona 1", "Mitad y mitad", "Algo más a la persona 2", "Mucho más a la persona 2"];
 const canEncodeWebp = (() => {
   try {
@@ -64,6 +74,9 @@ export default function App() {
   const [download, setDownload] = useState<Progress | null>(null);
   const [mode, setMode] = useState<"swap" | "baby">("swap");
   const [mix, setMix] = useState(2);
+  const [babyAuto, setBabyAuto] = useState(true);
+  const [sex, setSex] = useState<"boy" | "girl">("girl");
+  const [ageIdx, setAgeIdx] = useState(1);
   const [sources, setSources] = useState<Source[]>([]);
   const [scene, setScene] = useState<Scene | null>(null);
   const [sceneBusy, setSceneBusy] = useState<string | null>(null);
@@ -169,7 +182,8 @@ export default function App() {
 
   const ok = (g: Group) => sources.some((s) => s.group === g && s.state === "ok");
   const baby = mode === "baby";
-  const isAnim = scene?.kind === "anim";
+  const auto = baby && babyAuto;
+  const isAnim = !auto && scene?.kind === "anim";
   const missing = !models?.cached
     ? "Descarga primero los modelos"
     : baby && !ok("a")
@@ -178,9 +192,9 @@ export default function App() {
         ? "Añade una foto con la cara de la persona 2"
         : !baby && !ok("self")
       ? "Añade una foto tuya con la cara visible"
-      : !scene
+      : !auto && !scene
         ? baby ? "Elige la foto base del niño o niña" : "Elige la foto o el GIF de la escena"
-        : !selected.length
+        : !auto && !selected.length
           ? "Toca al menos una cara en la escena"
           : !consent
             ? "Confirma el consentimiento"
@@ -193,7 +207,11 @@ export default function App() {
     const lock = await navigator.wakeLock?.request("screen").catch(() => null);
     try {
       let next: Result;
-      if (isAnim) {
+      if (auto) {
+        const out = await engine.generateBaby(MIX_GEN[mix], sex, AGES[ageIdx].v, (Math.random() * 2 ** 32) >>> 0, setProgress);
+        const blob = await toPngBlob(out as Img);
+        next = { url: URL.createObjectURL(blob), blob, ms: out.ms, ext: "png", generated: true };
+      } else if (isAnim) {
         const r = await engine.swapAnimation(selected, boost, color ? 0.5 : 0, occlusion, glasses, mixValue, outFormat, step, setProgress);
         const blob = new Blob([r.bytes as Uint8Array<ArrayBuffer>], { type: r.mime });
         next = { url: URL.createObjectURL(blob), blob, ms: r.ms, ext: r.mime === "image/webp" ? "webp" : "gif", frames: r.frames };
@@ -203,6 +221,7 @@ export default function App() {
         next = { url: URL.createObjectURL(blob), blob, ms: out.ms, ext: "png" };
       }
       if (result) URL.revokeObjectURL(result.url);
+      if (auto && models?.babyMissing) setModels({ ...models, babyMissing: 0 });
       setResult(next);
       setNotice(null);
       requestAnimationFrame(() => document.getElementById("resultado")?.scrollIntoView({ behavior: "smooth" }));
@@ -389,15 +408,35 @@ export default function App() {
       {/* --------------------------------------------------------- Paso 2 */}
       <Card>
         {baby ? (
-          <Step
-            n={2}
-            title="La foto del niño o niña"
-            hint="Una foto de un niño o niña de frente: el pelo, la ropa y la pose salen de aquí; la cara, de los dos. Truco: usa una foto de cuando uno de ustedes era pequeño. También vale un GIF."
-          />
+          <>
+            <Step n={2} title="El bebé" hint={babyAuto
+              ? "Mueca lo crea desde cero con IA: cada vez sale un niño o niña distinto, con rasgos de los dos."
+              : "Una foto de un niño o niña de frente: el pelo, la ropa y la pose salen de aquí; la cara, de los dos. También vale un GIF."} />
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <Choice on={babyAuto} onClick={() => setBabyAuto(true)} title="Crear desde cero" desc="Generado por IA" />
+              <Choice on={!babyAuto} onClick={() => setBabyAuto(false)} title="Usar una foto" desc="p. ej. de cuando eran pequeños" />
+            </div>
+            {babyAuto && (
+              <div className="mt-3 space-y-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <Choice on={sex === "girl"} onClick={() => setSex("girl")} title="Niña" desc="" />
+                  <Choice on={sex === "boy"} onClick={() => setSex("boy")} title="Niño" desc="" />
+                </div>
+                {models && models.babyMissing > 0 && (
+                  <p className="text-xs text-ink-500">La primera vez descarga el modelo de bebés ({formatMB(models.babyMissing)}); luego queda guardado.</p>
+                )}
+                <div className="grid grid-cols-3 gap-2">
+                  {AGES.map((a, i) => (
+                    <Choice key={a.v} on={ageIdx === i} onClick={() => setAgeIdx(i)} title={a.t} desc={a.d} />
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         ) : (
           <Step n={2} title="La escena" hint="Una foto, un GIF o un WebP animado. Toca las caras que quieres cambiar." />
         )}
-        <div className="mt-3">
+        <div className={`mt-3 ${auto ? "hidden" : ""}`}>
           {scene ? (
             <div className="space-y-2">
               <div className="relative overflow-hidden rounded-xl bg-ink-800">
@@ -515,6 +554,7 @@ export default function App() {
           <input type="checkbox" checked={color} onChange={(e) => setColor(e.target.checked)} className="size-4 accent-brand-500" />
           Igualar el tono de piel con la escena
         </label>
+        {!auto && (<>
         <label className="mt-3 flex items-start gap-3 text-sm">
           <input type="checkbox" checked={occlusion} onChange={(e) => setOcclusion(e.target.checked)} className="mt-0.5 size-4 shrink-0 accent-brand-500" />
           <span>
@@ -529,6 +569,7 @@ export default function App() {
             <span className="block text-xs text-ink-500">Si la persona lleva gafas o lentes de sol, se mantienen sobre tu cara.</span>
           </span>
         </label>
+        </>)}
         {"gpu" in navigator && (
           <label className="mt-3 flex items-start gap-3 text-sm">
             <input
@@ -570,7 +611,11 @@ export default function App() {
               {result.ext.toUpperCase()} · {formatMB(result.blob.size, true)} · {secs(result.ms)} s
             </span>
           </div>
-          <HoldCompare before={scene?.original ?? ""} after={result.url} />
+          {result.generated ? (
+            <img src={result.url} alt="Resultado" className="block w-full rounded-xl bg-ink-800" />
+          ) : (
+            <HoldCompare before={scene?.original ?? ""} after={result.url} />
+          )}
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button onClick={save} className="flex items-center justify-center gap-2 rounded-xl bg-ink-800 py-3 text-sm font-medium active:bg-ink-700">
               <Download className="size-4" /> Guardar
@@ -622,8 +667,8 @@ export default function App() {
                 disabled={!!missing || !!sceneBusy}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-brand-500 to-sun-400 py-3.5 font-semibold text-ink-950 disabled:from-ink-800 disabled:to-ink-800 disabled:text-ink-500"
               >
-                {result ? <RotateCcw className="size-4" /> : <Sparkles className="size-4" />}
-                {result ? "Volver a crear" : baby ? "Crear nuestro bebé" : isAnim ? "Crear GIF" : "Crear montaje"}
+                {result && !auto ? <RotateCcw className="size-4" /> : <Sparkles className="size-4" />}
+                {auto ? (result?.generated ? "Crear otro bebé" : "Crear nuestro bebé") : result ? "Volver a crear" : baby ? "Crear nuestro bebé" : isAnim ? "Crear GIF" : "Crear montaje"}
               </button>
               {missing && <p className="mt-1.5 text-center text-xs text-ink-500">{missing}</p>}
             </>

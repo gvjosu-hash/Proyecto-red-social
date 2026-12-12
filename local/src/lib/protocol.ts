@@ -19,6 +19,7 @@ export type WorkerRequest =
   | { id: number; type: "swap"; faces: number[]; boost: number; color: number; occlusion: boolean; glasses: boolean; mix: number | null }
   | { id: number; type: "animScene"; frames: Img[]; delays: number[] }
   | { id: number; type: "swapAnim"; faces: number[]; boost: number; color: number; occlusion: boolean; glasses: boolean; mix: number | null; format: "gif" | "webp"; step: number }
+  | { id: number; type: "babyGen"; mix: number; sex: "boy" | "girl"; age: number; seed: number }
   | { id: number; type: "cancel" }
   /** bandera de cancelación compartida (si hay SharedArrayBuffer): el worker la lee al instante */
   | { id: number; type: "init"; cancelFlag: Int32Array | null };

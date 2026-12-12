@@ -28,6 +28,25 @@ if [ ! -s "$CACHE/inswapper_128_fp16w.onnx" ]; then
   node scripts/fp16-weights-fp32-compute.mjs "$CACHE/inswapper_128_fp16.onnx" "$CACHE/inswapper_128_fp16w.onnx"
 fi
 
+# Generador de caras StyleGAN2 (modo bebé): ya convertido a ONNX (fp16) y guardado en el repositorio
+# en trozos, porque convertirlo necesita PyTorch (ver scripts/stylegan/).
+cat models-src/sg2_synthesis_fp16w.onnx.part-* > "$CACHE/sg2_synthesis_fp16w.onnx"
+cp models-src/sg2_mapping_fp16w.onnx "$CACHE/sg2_mapping_fp16w.onnx"
+MODELS+=(sg2_mapping_fp16w sg2_synthesis_fp16w)
+
+# Codificador e4e (int8): convierte la foto de cada padre en su "modelo" (latente W+) del generador.
+# El grafo y sus pesos vienen en dos archivos; el motor los une al cargarlo (externalData).
+E4E="https://huggingface.co/jqhisme/e4e-ffhq-onnx/resolve/main"
+for f in e4e_encoder_int8.onnx e4e_encoder_int8.onnx.data; do
+  if [ ! -s "$CACHE/$f" ]; then
+    echo "Descargando $f…"
+    curl -fL --retry 4 --retry-delay 3 -o "$CACHE/$f.part" "$E4E/$f"
+    mv "$CACHE/$f.part" "$CACHE/$f"
+  fi
+done
+ln -f "$CACHE/e4e_encoder_int8.onnx.data" "$CACHE/e4e_encoder_int8_data.onnx" 2>/dev/null || cp "$CACHE/e4e_encoder_int8.onnx.data" "$CACHE/e4e_encoder_int8_data.onnx"
+MODELS+=(e4e_encoder_int8 e4e_encoder_int8_data)
+
 rm -f "$OUT"/*.onnx.part-* "$OUT/models.json"
 json="{"
 sep=""
@@ -39,6 +58,8 @@ for m in "${MODELS[@]}"; do
   sep=","
 done
 emap_size=$(wc -c < "$OUT/inswapper_emap.bin" | tr -d ' ')
-json+=",\"inswapper_emap\":{\"file\":\"inswapper_emap.bin\",\"size\":$emap_size,\"parts\":[\"inswapper_emap.bin\"]}}"
+baby_size=$(wc -c < "$OUT/baby_latent.bin" | tr -d ' ')
+json+=",\"inswapper_emap\":{\"file\":\"inswapper_emap.bin\",\"size\":$emap_size,\"parts\":[\"inswapper_emap.bin\"]}"
+json+=",\"baby_latent\":{\"file\":\"baby_latent.bin\",\"size\":$baby_size,\"parts\":[\"baby_latent.bin\"]}}"
 echo "$json" > "$OUT/models.json"
 echo "Listo: $(ls "$OUT" | wc -l) archivos en $OUT"

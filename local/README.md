@@ -48,14 +48,30 @@
 
 ### Modo "Nuestro bebé"
 
-Mezcla los rasgos de dos personas en la cara de un niño o niña. Es un juego, no una predicción real.
+Mezcla los rasgos de dos personas en un niño o niña. Es un juego, no una predicción real. Hay dos formas:
 
-1. Se calcula la identidad ArcFace media de cada persona (hasta 3 fotos por persona): A y B.
-2. Se mezclan: `P = normalize(w·A + (1−w)·B)`. El deslizador ofrece `w` entre 0.42 y 0.58. Fuera de ese rango domina una sola persona y aparecen rasgos de adulto, como la barba.
-3. La identidad final de cada cara de la foto base es `normalize(0.75·P + 0.25·C)`, donde C es la propia cara del niño/a. Esa parte conserva los rasgos infantiles.
-4. A partir de ahí es el mismo intercambio que el modo normal, así que también sirve un GIF como base.
+**Crear desde cero** (por defecto). Funciona como los "BabyGAN", todo en el teléfono:
 
-Mueca no incluye fotos de niños, por licencias y por privacidad. Quien la usa sube la foto base: lo ideal es una foto de infancia de uno de los dos.
+1. El codificador **e4e** convierte cada foto de cada persona en su "modelo" de cara dentro del generador **StyleGAN2** (latente W+, 18×512). Si hay varias fotos de una persona, se promedian.
+2. Se fusionan los dos modelos con el deslizador (de 0.2 a 0.8).
+3. Se añade un poco de azar en las capas finas (pelo, ojos, tono), así "Crear otro bebé" da hermanos distintos.
+4. Se fija la edad (Bebé, Pequeño o Mayor) y el sexo con direcciones del espacio W. Se calcularon offline, generando 2500 caras y etiquetándolas con InsightFace (`scripts/stylegan/`).
+5. El generador crea la imagen a 512 px. Hace falta descargar ~350 MB la primera vez; tarda ~3 s por bebé en un ordenador y bastante más en un teléfono.
+
+**Usar una foto.** Hace falta una foto base de un niño o niña: la identidad mezclada de los dos se aplica con el modelo de intercambio.
+
+- La identidad es `normalize(0.75·normalize(w·A + (1−w)·B) + 0.25·C)`, donde C es la cara de la foto base: así se conservan los rasgos infantiles.
+- El deslizador limita `w` a 0.42–0.58; fuera de ese rango domina una sola persona y aparece, por ejemplo, la barba.
+
+### App de Android
+
+El workflow `.github/workflows/android.yml` empaqueta Mueca con **Capacitor** y la publica en la página de *Releases* del repositorio ("Mueca para Android", archivo `Mueca.apk`).
+
+- Se compila en cada cambio de `local/`.
+- Los modelos van dentro del APK (`VITE_BUNDLED=1`): no se descarga nada y funciona sin conexión.
+- Guardar y Compartir usan los plugins nativos.
+- El APK se firma con la clave de desarrollo `android/app/debug.keystore`, que es pública y solo sirve para uso personal. Así cada versión nueva se instala encima de la anterior.
+- Para una clave propia, crea los secretos `MUECA_KEYSTORE_B64`, `MUECA_KEYSTORE_PASSWORD`, `MUECA_KEY_ALIAS` y `MUECA_KEY_PASSWORD`. Al cambiar de clave hay que desinstalar la versión anterior una vez.
 
 ### Rendimiento orientativo
 
@@ -86,3 +102,8 @@ Para probarlo en el teléfono en tu red local: `npm run dev -- --host` y abre `h
 El `vercel.json` de la raíz ya está configurado: instala `local/`, descarga y prepara los modelos en el build (`scripts/fetch-models.sh`), compila y sirve `local/dist` con las cabeceras COOP/COEP.
 
 > ⚠️ Usa la herramienta solo con el consentimiento de las personas que aparecen. Los modelos de InsightFace (inswapper, ArcFace) tienen licencia **solo para uso no comercial / investigación**.
+
+## Licencias de los modelos
+
+- El intercambio de InsightFace (inswapper), StyleGAN2 (NVIDIA, *Source Code License-NC*) y e4e son de uso **no comercial**.
+- StyleGAN2 ya convertido a ONNX está en `models-src/`. El codificador e4e (int8, ONNX) se descarga en el build desde Hugging Face.

@@ -9,6 +9,8 @@ export interface ModelStatus {
   /** ya había modelos de una versión anterior: solo falta una parte */
   partial: boolean;
   threads: number;
+  /** bytes que faltan del modo bebé "desde cero" (se descargan al usarlo por primera vez) */
+  babyMissing: number;
   /** el modelo de intercambio puede usar la GPU (WebGPU) */
   gpu: boolean;
 }
@@ -85,6 +87,9 @@ export const engine = {
     faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, mix: number | null, format: "gif" | "webp",
     step: number, onProgress: (p: Progress) => void,
   ) => call<AnimResult>({ type: "swapAnim", faces, boost, color, occlusion, glasses, mix, format, step }, onProgress),
+  /** Modo bebé "desde cero": fusiona a las dos personas y genera la imagen del niño/a. */
+  generateBaby: (mix: number, sex: "boy" | "girl", age: number, seed: number, onProgress: (p: Progress) => void) =>
+    call<Img & { ms: number }>({ type: "babyGen", mix, sex, age, seed }, onProgress),
   /** Detiene el trabajo en curso (la promesa termina con el error "Cancelado"). */
   cancel: () => {
     if (cancelFlag) Atomics.store(cancelFlag, 0, 1);
