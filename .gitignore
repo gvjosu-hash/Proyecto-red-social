@@ -24,3 +24,4 @@ data/
 
 # export estático del frontend (Vercel)
 frontend/out
+!local/models-src/*.onnx
