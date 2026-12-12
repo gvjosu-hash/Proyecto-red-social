@@ -238,3 +238,46 @@ export function l2normalize(v: Float32Array): Float32Array {
   const n = Math.sqrt(s) || 1;
   return v.map((x) => x / n);
 }
+
+/** Desenfoque gaussiano separable de una máscara cuadrada size×size. */
+export function gaussianBlur(src: Float32Array, size: number, sigma: number): Float32Array {
+  const r = Math.max(1, Math.ceil(sigma * 3));
+  const k = new Float32Array(2 * r + 1);
+  let sum = 0;
+  for (let i = -r; i <= r; i++) sum += k[i + r] = Math.exp(-(i * i) / (2 * sigma * sigma));
+  for (let i = 0; i < k.length; i++) k[i] /= sum;
+  const tmp = new Float32Array(src.length), out = new Float32Array(src.length);
+  const at = (i: number) => (i < 0 ? -i : i >= size ? 2 * size - 2 - i : i); // borde reflejado
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      let a = 0;
+      for (let i = -r; i <= r; i++) a += src[y * size + at(x + i)] * k[i + r];
+      tmp[y * size + x] = a;
+    }
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      let a = 0;
+      for (let i = -r; i <= r; i++) a += tmp[at(y + i) * size + x] * k[i + r];
+      out[y * size + x] = a;
+    }
+  return out;
+}
+
+/** Remuestrea una máscara cuadrada (bilineal, alineada por centros de píxel). */
+export function resizeMask(src: Float32Array, from: number, to: number): Float32Array {
+  if (from === to) return src;
+  const out = new Float32Array(to * to);
+  const s = from / to;
+  for (let y = 0; y < to; y++) {
+    const fy = Math.min(from - 1, Math.max(0, (y + 0.5) * s - 0.5));
+    const y0 = Math.floor(fy), y1 = Math.min(from - 1, y0 + 1), wy = fy - y0;
+    for (let x = 0; x < to; x++) {
+      const fx = Math.min(from - 1, Math.max(0, (x + 0.5) * s - 0.5));
+      const x0 = Math.floor(fx), x1 = Math.min(from - 1, x0 + 1), wx = fx - x0;
+      out[y * to + x] =
+        (src[y0 * from + x0] * (1 - wx) + src[y0 * from + x1] * wx) * (1 - wy) +
+        (src[y1 * from + x0] * (1 - wx) + src[y1 * from + x1] * wx) * wy;
+    }
+  }
+  return out;
+}

@@ -16,7 +16,7 @@ export type WorkerRequest =
   | { id: number; type: "source"; key: string; image: Img }
   | { id: number; type: "removeSource"; key: string }
   | { id: number; type: "scene"; image: Img }
-  | { id: number; type: "swap"; faces: number[]; boost: number; color: number };
+  | { id: number; type: "swap"; faces: number[]; boost: number; color: number; occlusion: boolean };
 
 export type WorkerResponse =
   | { type: "progress"; id: number; label: string; value: number }

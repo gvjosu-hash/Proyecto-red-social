@@ -5,16 +5,20 @@
 # GitHub no envía cabeceras CORS, por eso se sirven desde el mismo dominio.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-BASE="https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0"
+BASE="https://github.com/facefusion/facefusion-assets/releases/download"
 OUT=public/models
 CACHE="${MODELS_CACHE:-.models-cache}"   # copia local para no descargar en cada build
 mkdir -p "$OUT" "$CACHE"
-MODELS=(scrfd_2.5g arcface_w600k_r50 inswapper_128_fp16)
+# versión/nombre de cada modelo en facefusion-assets
+SOURCES=(models-3.0.0/scrfd_2.5g models-3.0.0/arcface_w600k_r50 models-3.0.0/inswapper_128_fp16 models-3.1.0/xseg_1)
+MODELS=()
+for s in "${SOURCES[@]}"; do MODELS+=("${s#*/}"); done
 
-for m in "${MODELS[@]}"; do
+for s in "${SOURCES[@]}"; do
+  m="${s#*/}"
   if [ ! -s "$CACHE/$m.onnx" ]; then
     echo "Descargando $m.onnx…"
-    curl -fL --retry 4 --retry-delay 3 -o "$CACHE/$m.onnx.part" "$BASE/$m.onnx"
+    curl -fL --retry 4 --retry-delay 3 -o "$CACHE/$m.onnx.part" "$BASE/$s.onnx"
     mv "$CACHE/$m.onnx.part" "$CACHE/$m.onnx"
   fi
 done

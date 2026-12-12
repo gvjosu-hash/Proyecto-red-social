@@ -5,12 +5,14 @@
 //  scrfd_2.5g          detección de caras + 5 puntos
 //  arcface_w600k_r50   identidad (embedding 512)
 //  inswapper_128_fp16  intercambio de cara 128 px (con "pixel boost" opcional)
+//  xseg_1              oclusiones: lo que tapa la cara (botellas, manos, micrófonos…)
 
 import * as ort from "onnxruntime-web/wasm";
 import { loadModel, isCached, modelSize, getManifest, persistent } from "./models";
 import {
   type Affine, type Pt, type RGBImage,
   arcfaceTemplate, similarity, warpCrop, toCHW, faceMask, matchColor, pasteBack, l2normalize,
+  gaussianBlur, resizeMask,
 } from "./imaging";
 import type { WorkerRequest, WorkerResponse, SceneFace } from "../lib/protocol";
 
@@ -22,7 +24,8 @@ const DET = "scrfd_2.5g";
 const ARC = "arcface_w600k_r50";
 const SWAP = "inswapper_128_fp16";
 const EMAP = "inswapper_emap";
-export const HEAVY = [ARC, SWAP, EMAP];
+const XSEG = "xseg_1";
+export const HEAVY = [ARC, SWAP, EMAP, XSEG];
 
 interface Face {
   bbox: [number, number, number, number];
@@ -41,7 +44,7 @@ async function session(name: string, id: number, label: string): Promise<ort.Inf
   if (s) return s;
   // Los dos modelos grandes no caben cómodamente a la vez en un teléfono: uno sale cuando entra el otro.
   for (const heavy of [ARC, SWAP]) {
-    if (name !== DET && heavy !== name && sessions.has(heavy)) {
+    if (name !== DET && name !== XSEG && heavy !== name && sessions.has(heavy)) {
       await sessions.get(heavy)!.release();
       sessions.delete(heavy);
     }
@@ -170,7 +173,29 @@ async function sourceLatent(id: number): Promise<Float32Array> {
   return identity.latent;
 }
 
-async function swap(id: number, faceIdx: number[], boost: number, color: number): Promise<RGBImage> {
+/**
+ * Máscara de oclusión (1 = piel visible, 0 = algo delante de la cara) a partir
+ * de la escena ORIGINAL, para no pintar la cara nueva encima de una botella, una
+ * mano, etc. XSeg trabaja a 256 px con entrada NHWC BGR en [0,1].
+ */
+async function occlusionMask(img: RGBImage, kps: Pt[], size: number, id: number): Promise<Float32Array> {
+  const xs = await session(XSEG, id, "detector de objetos delante de la cara");
+  const X = 256;
+  const crop = warpCrop(img, similarity(kps, arcfaceTemplate(X)), X); // RGB HWC
+  const bgr = new Float32Array(X * X * 3);
+  for (let p = 0; p < X * X; p++) {
+    bgr[p * 3] = crop[p * 3 + 2];
+    bgr[p * 3 + 1] = crop[p * 3 + 1];
+    bgr[p * 3 + 2] = crop[p * 3];
+  }
+  const r = await xs.run({ [xs.inputNames[0]]: new ort.Tensor("float32", bgr, [1, X, X, 3]) });
+  const raw = (r[xs.outputNames[0]].data as Float32Array).map((v) => (v < 0 ? 0 : v > 1 ? 1 : v));
+  const m = gaussianBlur(resizeMask(raw, X, size), size, (5 * size) / X);
+  // misma curva que FaceFusion: (clip(m, 0.5, 1) − 0.5) · 2
+  return m.map((v) => (Math.min(1, Math.max(0.5, v)) - 0.5) * 2);
+}
+
+async function swap(id: number, faceIdx: number[], boost: number, color: number, occlusion: boolean): Promise<RGBImage> {
   if (!scene) throw new Error("Primero elige la foto de la escena");
   const latent = await sourceLatent(id);
   const sw = await session(SWAP, id, "modelo de intercambio");
@@ -211,8 +236,14 @@ async function swap(id: number, faceIdx: number[], boost: number, color: number)
       }
     }
     for (let i = 0; i < fake.length; i++) fake[i] = fake[i] < 0 ? 0 : fake[i] > 1 ? 1 : fake[i];
-    const matched = matchColor(fake, crop, mask, color);
-    pasteBack(out, matched, m, mask, size);
+    let faceMaskI = mask;
+    if (occlusion) {
+      post({ type: "progress", id, label: "Buscando objetos delante de la cara…", value: -1 });
+      const occ = await occlusionMask(scene.img, face.kps, size, id);
+      faceMaskI = mask.map((v, i) => v * occ[i]);
+    }
+    const matched = matchColor(fake, crop, faceMaskI, color);
+    pasteBack(out, matched, m, faceMaskI, size);
   }
   return out;
 }
@@ -225,14 +256,20 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
     switch (req.type) {
       case "status": {
         await getManifest();
-        const cached = (await Promise.all(HEAVY.map(isCached))).every(Boolean);
-        post({ type: "result", id, data: { cached, persistent, size: await modelSize(HEAVY), threads: ort.env.wasm.numThreads } });
+        const missing = (await Promise.all(HEAVY.map(async (n) => ((await isCached(n)) ? null : n)))).filter((n): n is string => !!n);
+        post({
+          type: "result",
+          id,
+          data: { cached: !missing.length, persistent, size: await modelSize(missing.length ? missing : HEAVY), partial: missing.length > 0 && missing.length < HEAVY.length, threads: ort.env.wasm.numThreads },
+        });
         break;
       }
       case "download": {
-        const total = await modelSize(HEAVY);
+        const todo: string[] = [];
+        for (const n of HEAVY) if (!(await isCached(n))) todo.push(n);
+        const total = await modelSize(todo);
         let got = 0;
-        for (const name of HEAVY)
+        for (const name of todo)
           await loadModel(name, (n) => {
             got += n;
             post({ type: "progress", id, label: "Descargando modelos", value: got / total });
@@ -260,7 +297,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       }
       case "swap": {
         const t0 = performance.now();
-        const img = await swap(id, req.faces, req.boost, req.color);
+        const img = await swap(id, req.faces, req.boost, req.color, req.occlusion);
         post({ type: "result", id, data: { width: img.width, height: img.height, data: img.data, ms: performance.now() - t0 } }, [img.data.buffer]);
         break;
       }

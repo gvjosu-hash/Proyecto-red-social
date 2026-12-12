@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check, Download, ImagePlus, Loader2, RotateCcw, Share2, ShieldCheck, Smartphone, Sparkles, Trash2, Users, X,
 } from "lucide-react";
-import { engine, type Progress } from "./lib/engine";
+import { engine, type ModelStatus, type Progress } from "./lib/engine";
 import { decodeFile, formatMB, toPngBlob } from "./lib/image";
 import type { Img, SceneFace } from "./lib/protocol";
 
@@ -26,7 +26,7 @@ interface Result {
 const MAX_SOURCES = 5;
 
 export default function App() {
-  const [models, setModels] = useState<{ cached: boolean; persistent: boolean; size: number; threads: number } | null>(null);
+  const [models, setModels] = useState<ModelStatus | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [download, setDownload] = useState<Progress | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
@@ -35,6 +35,7 @@ export default function App() {
   const [selected, setSelected] = useState<number[]>([]);
   const [boost, setBoost] = useState(1);
   const [color, setColor] = useState(true);
+  const [occlusion, setOcclusion] = useState(true);
   const [consent, setConsent] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [result, setResult] = useState<Result | null>(null);
@@ -122,7 +123,7 @@ export default function App() {
     setError(null);
     setProgress({ label: "Preparando…", value: -1 });
     try {
-      const out = await engine.swap(selected, boost, color ? 0.5 : 0, setProgress);
+      const out = await engine.swap(selected, boost, color ? 0.5 : 0, occlusion, setProgress);
       const blob = await toPngBlob(out as Img);
       if (result) URL.revokeObjectURL(result.url);
       setResult({ url: URL.createObjectURL(blob), blob, ms: out.ms });
@@ -184,11 +185,23 @@ export default function App() {
         {models?.cached ? null : (
           <div className="space-y-3">
             <div>
-              <h2 className="font-medium">Descarga los modelos de IA (una sola vez)</h2>
-              <p className="mt-1 text-sm text-zinc-400">
-                Son unos {models ? formatMB(models.size) : "450 MB"}. Mejor con Wi-Fi. Quedan guardados en el navegador para las
-                próximas veces.
-              </p>
+              {models?.partial ? (
+                <>
+                  <h2 className="font-medium">Hay una mejora disponible</h2>
+                  <p className="mt-1 text-sm text-zinc-400">
+                    Falta un modelo nuevo de {formatMB(models.size)} que evita que la cara se dibuje encima de botellas, manos u
+                    otros objetos. Lo que ya descargaste se conserva.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h2 className="font-medium">Descarga los modelos de IA (una sola vez)</h2>
+                  <p className="mt-1 text-sm text-zinc-400">
+                    Son unos {models ? formatMB(models.size) : "520 MB"}. Mejor con Wi-Fi. Quedan guardados en el navegador para las
+                    próximas veces.
+                  </p>
+                </>
+              )}
             </div>
             {download ? (
               <ProgressBar p={download} />
@@ -198,7 +211,7 @@ export default function App() {
                 disabled={!models}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 py-3 font-medium active:bg-violet-700 disabled:opacity-50"
               >
-                <Download className="size-4" /> Descargar modelos
+                <Download className="size-4" /> {models?.partial ? "Descargar mejora" : "Descargar modelos"}
               </button>
             )}
           </div>
@@ -314,6 +327,13 @@ export default function App() {
         <label className="mt-3 flex items-center gap-3 text-sm">
           <input type="checkbox" checked={color} onChange={(e) => setColor(e.target.checked)} className="size-4 accent-violet-500" />
           Igualar el tono de piel con la escena
+        </label>
+        <label className="mt-3 flex items-start gap-3 text-sm">
+          <input type="checkbox" checked={occlusion} onChange={(e) => setOcclusion(e.target.checked)} className="mt-0.5 size-4 shrink-0 accent-violet-500" />
+          <span>
+            Respetar lo que tapa la cara
+            <span className="block text-xs text-zinc-500">Botellas, vasos, manos, micrófonos… quedan por delante de tu cara.</span>
+          </span>
         </label>
         <label className="mt-3 flex items-start gap-3 rounded-xl bg-zinc-800/60 p-3 text-sm">
           <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 size-4 shrink-0 accent-violet-500" />

@@ -1,6 +1,16 @@
 // Cliente del Web Worker: cada petición devuelve una promesa y emite progreso.
 import type { Img, Request, SceneFace, WorkerResponse } from "./protocol";
 
+export interface ModelStatus {
+  cached: boolean;
+  persistent: boolean;
+  /** bytes que faltan por descargar (o el total si ya está todo) */
+  size: number;
+  /** ya había modelos de una versión anterior: solo falta una parte */
+  partial: boolean;
+  threads: number;
+}
+
 export type Progress = { label: string; value: number }; // value < 0 = indeterminado
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; onProgress?: (p: Progress) => void };
 
@@ -33,11 +43,11 @@ function call<T>(req: Request, onProgress?: (p: Progress) => void, transfer: Tra
 }
 
 export const engine = {
-  status: () => call<{ cached: boolean; persistent: boolean; size: number; threads: number }>({ type: "status" }),
+  status: () => call<ModelStatus>({ type: "status" }),
   download: (onProgress: (p: Progress) => void) => call<null>({ type: "download" }, onProgress),
   addSource: (key: string, image: Img) => call<{ found: boolean }>({ type: "source", key, image }),
   removeSource: (key: string) => call<null>({ type: "removeSource", key }),
   setScene: (image: Img) => call<SceneFace[]>({ type: "scene", image }),
-  swap: (faces: number[], boost: number, color: number, onProgress: (p: Progress) => void) =>
-    call<Img & { ms: number }>({ type: "swap", faces, boost, color }, onProgress),
+  swap: (faces: number[], boost: number, color: number, occlusion: boolean, onProgress: (p: Progress) => void) =>
+    call<Img & { ms: number }>({ type: "swap", faces, boost, color, occlusion }, onProgress),
 };
