@@ -18,7 +18,7 @@ export type WorkerRequest =
   | { id: number; type: "scene"; image: Img }
   | { id: number; type: "swap"; faces: number[]; boost: number; color: number; occlusion: boolean }
   | { id: number; type: "animScene"; frames: Img[]; delays: number[] }
-  | { id: number; type: "swapAnim"; faces: number[]; boost: number; color: number; occlusion: boolean; format: "gif" | "webp" }
+  | { id: number; type: "swapAnim"; faces: number[]; boost: number; color: number; occlusion: boolean; format: "gif" | "webp"; step: number }
   | { id: number; type: "cancel" }
   /** bandera de cancelación compartida (si hay SharedArrayBuffer): el worker la lee al instante */
   | { id: number; type: "init"; cancelFlag: Int32Array | null };
@@ -33,7 +33,8 @@ export interface AnimResult {
 export type WorkerResponse =
   | { type: "progress"; id: number; label: string; value: number }
   | { type: "result"; id: number; data: unknown }
-  | { type: "error"; id: number; message: string };
+  | { type: "error"; id: number; message: string }
+  | { type: "notice"; id: number; kind: "gpu-failed" };
 
 type Dist<T> = T extends unknown ? Omit<T, "id"> : never;
 export type Request = Dist<WorkerRequest>;

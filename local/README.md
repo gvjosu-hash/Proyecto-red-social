@@ -22,7 +22,8 @@
 | Intercambio de cara 128 px (o 256 px con "pixel boost") | `inswapper_128_fp16w` | 278 MB |
 | Oclusiones: lo que tapa la cara (botellas, vasos, manos…) queda por delante | `xseg_1` | 70 MB |
 
-- **ONNX Runtime Web** dentro de un Web Worker. Si el dispositivo tiene **WebGPU** (Chrome/Edge en Android y escritorio, Safari 26+), los modelos grandes corren en la **GPU**; si no, WebAssembly multihilo en la CPU (hasta 4 hilos gracias a COOP/COEP). Para pruebas: `?gpu=off` o `?gpu=force`.
+- **ONNX Runtime Web** dentro de un Web Worker. Si el dispositivo tiene **WebGPU** (Chrome/Edge en Android y escritorio, Safari 26+), el modelo de intercambio (≈90 % del tiempo) corre en la **GPU**; el resto, y todo cuando no hay GPU, en WebAssembly multihilo (hasta 4 hilos gracias a COOP/COEP).
+- **Validación de la GPU:** algunos chips de móvil calculan mal con WebGPU (salía una "malla de colores"). Cada salida de la GPU se comprueba (correlación con el recorte original, textura y color); si no es plausible, Mueca abandona la GPU, repite en la CPU, avisa y lo recuerda en ese dispositivo. Interruptor manual en Ajustes. Para pruebas: `?gpu=off`, `?gpu=force`, `?gpu=broken` (simula una GPU defectuosa).
 - `inswapper_128_fp16w` es el `inswapper_128_fp16` de FaceFusion transformado en el build (`scripts/fp16-weights-fp32-compute.mjs`): **guarda los pesos en fp16** (misma descarga) pero **calcula en fp32**, así funciona en GPUs sin soporte `shader-f16`.
 - Alineación, máscara de cara, igualación de tono en Lab y pegado de vuelta: puerto en JS de `backend/app/pipeline` (`src/worker/imaging.ts`).
 - **Respetar lo que tapa la cara** (activado por defecto): XSeg analiza la escena original y quita de la máscara lo que está delante de la cara.
@@ -34,6 +35,8 @@
 - **Lectura** (`src/lib/anim.ts`): `ImageDecoder` (WebCodecs) cuando existe; si no (Safari), decodificadores propios: GIF con `omggif` y WebP desmontando el contenedor RIFF y decodificando cada fotograma con el navegador. Se respetan duraciones, transparencias y modos de borrado.
 - Límite: **120 fotogramas** (si hay más se reparten, manteniendo la duración total) y **480 px** de lado.
 - Las caras se eligen en el primer fotograma y se **siguen** solas en los demás (solapamiento con la posición anterior).
+- **Fluidez:** *Completa* o *Ligera* (un fotograma de cada dos, misma duración, 2× más rápido; por defecto con más de 40 fotogramas).
+- Los fotogramas **idénticos** al anterior (habituales en GIFs) se reutilizan sin recalcular.
 - **Salida** (`src/worker/encode.ts`): GIF con `gifenc` (paleta por fotograma) o **WebP animado** montando el contenedor ANIM/ANMF a partir de fotogramas WebP del navegador (Chrome/Android/Edge/Firefox). Por defecto, el mismo formato que la entrada.
 - Botón para **cancelar**; la pantalla no se apaga mientras trabaja (Wake Lock).
 

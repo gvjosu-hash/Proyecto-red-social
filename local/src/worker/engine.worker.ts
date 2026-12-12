@@ -26,7 +26,8 @@ let ort: typeof Ort;
 let gpu = false;
 
 async function detectGpu(): Promise<boolean> {
-  const mode = self.name; // "gpu-off" | "gpu-force" | otro
+  const mode = self.name; // "gpu-off" | "gpu-force" | "gpu-broken" (pruebas) | otro
+  if (mode === "gpu-broken") return true;
   if (mode === "gpu-off" || !("gpu" in navigator)) return false;
   try {
     const adapter = await (navigator as unknown as { gpu: GPU }).gpu.requestAdapter();
@@ -66,7 +67,9 @@ const post = (msg: WorkerResponse, transfer: Transferable[] = []) => self.postMe
 // ---------------------------------------------------------------- sesiones
 const sessions = new Map<string, Ort.InferenceSession>();
 /** Modelos que se benefician de la GPU (el detector es pequeño y va mejor en CPU). */
-const GPU_MODELS = new Set([SWAP, XSEG, ARC]);
+// Solo el modelo de intercambio (≈90 % del tiempo) va a la GPU, y su salida se valida:
+// algunos chips de móvil calculan mal con WebGPU ("malla de colores").
+const GPU_MODELS = new Set([SWAP]);
 const backends = new Map<string, string>();
 let emap: Float32Array | null = null;
 
@@ -259,10 +262,70 @@ const resetCancel = () => {
 };
 
 /** Cambia una cara de `img` y la pega en `out` (in situ). */
+/**
+ * ¿La salida del modelo es una cara plausible? Una salida correcta conserva la
+ * estructura y la iluminación del recorte (correlación ≥ 0,9 a 8×8 px) y una
+ * textura parecida; la "malla de colores" o el ruido de una GPU que calcula mal
+ * dan correlación ≈ 0 y ×10–25 de alta frecuencia.
+ */
+function plausibleOutput(inputHWC: Float32Array, predCHW: Float32Array, M: number): boolean {
+  const plane = M * M;
+  const gIn = new Float32Array(plane), gOut = new Float32Array(plane);
+  let mean = [0, 0, 0], meanIn = [0, 0, 0];
+  for (let p = 0; p < plane; p++) {
+    const r = predCHW[p], g = predCHW[p + plane], b = predCHW[p + 2 * plane];
+    if (!Number.isFinite(r + g + b)) return false;
+    gOut[p] = 0.299 * r + 0.587 * g + 0.114 * b;
+    gIn[p] = 0.299 * inputHWC[p * 3] + 0.587 * inputHWC[p * 3 + 1] + 0.114 * inputHWC[p * 3 + 2];
+    mean = [mean[0] + r, mean[1] + g, mean[2] + b];
+    meanIn = [meanIn[0] + inputHWC[p * 3], meanIn[1] + inputHWC[p * 3 + 1], meanIn[2] + inputHWC[p * 3 + 2]];
+  }
+  for (let c = 0; c < 3; c++) if (Math.abs(mean[c] - meanIn[c]) / plane > 0.25) return false;
+  const pool = (g: Float32Array) => {
+    const o = new Float32Array(64), s = M / 8;
+    for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) o[Math.floor(y / s) * 8 + Math.floor(x / s)] += g[y * M + x];
+    return o;
+  };
+  const a = pool(gIn), b = pool(gOut);
+  const ma = a.reduce((x, y) => x + y) / 64, mb = b.reduce((x, y) => x + y) / 64;
+  let num = 0, da = 0, db = 0;
+  for (let i = 0; i < 64; i++) {
+    num += (a[i] - ma) * (b[i] - mb);
+    da += (a[i] - ma) ** 2;
+    db += (b[i] - mb) ** 2;
+  }
+  const corr = da > 1e-6 && db > 1e-6 ? num / Math.sqrt(da * db) : da <= 1e-6 ? 1 : 0;
+  const hf = (g: Float32Array) => {
+    let t = 0;
+    for (let y = 1; y < M - 1; y++)
+      for (let x = 1; x < M - 1; x++) {
+        const i = y * M + x;
+        t += Math.abs(4 * g[i] - g[i - 1] - g[i + 1] - g[i - M] - g[i + M]);
+      }
+    return t;
+  };
+  const ratio = hf(gOut) / (hf(gIn) + 1e-3);
+  let sd = 0;
+  const mo = gOut.reduce((x, y) => x + y) / plane;
+  for (const v of gOut) sd += (v - mo) ** 2;
+  sd = Math.sqrt(sd / plane);
+  return corr >= 0.6 && ratio <= 2.5 && ratio >= 0.25 && sd >= 0.03;
+}
+
+/** La GPU ha dado una salida imposible: se abandona y se sigue en la CPU. */
+async function abandonGpu(id: number) {
+  gpu = false;
+  const s = sessions.get(SWAP);
+  sessions.delete(SWAP);
+  await s?.release().catch(() => {});
+  console.warn("[mueca] la GPU dio un resultado incorrecto; se continúa en la CPU");
+  post({ type: "notice", id, kind: "gpu-failed" });
+}
+
 async function swapFace(
   img: RGBImage, out: RGBImage, face: Face, latent: Ort.Tensor, opts: SwapOpts, id: number, onTile?: () => void,
 ) {
-  const sw = await session(SWAP, id, "modelo de intercambio");
+  let sw = await session(SWAP, id, "modelo de intercambio");
   const k = opts.boost, M = 128, size = M * k;
   const m: Affine = similarity(face.kps, arcfaceTemplate(size));
   const crop = warpCrop(img, m, size);
@@ -278,12 +341,23 @@ async function swapFace(
           tile[d] = crop[s]; tile[d + 1] = crop[s + 1]; tile[d + 2] = crop[s + 2];
         }
       const ts = performance.now();
-      const r = await sw.run({
-        [sw.inputNames[0]]: new ort.Tensor("float32", toCHW(tile, M), [1, 3, M, M]),
-        [sw.inputNames[1]]: latent,
-      });
+      const input = toCHW(tile, M);
+      const run = async () =>
+        (await sw.run({ [sw.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, M, M]), [sw.inputNames[1]]: latent }))[
+          sw.outputNames[0]
+        ].data as Float32Array;
+      let pred = await run();
+      if (backends.get(SWAP) !== "webgpu") {
+        if (!plausibleOutput(tile, pred, M)) console.warn("[mueca] salida dudosa en CPU (solo diagnóstico)");
+      } else {
+        if (self.name === "gpu-broken") pred = pred.map((_, i) => ((i * 7919) % 13) / 12); // simulación para pruebas
+        if (!plausibleOutput(tile, pred, M)) {
+          await abandonGpu(id);
+          sw = await session(SWAP, id, "modelo de intercambio");
+          pred = await run();
+        }
+      }
       tick("swap", ts);
-      const pred = r[sw.outputNames[0]].data as Float32Array;
       const plane = M * M;
       for (let y = 0; y < M; y++)
         for (let x = 0; x < M; x++) {
@@ -370,11 +444,29 @@ function track(prev: Face["bbox"][], faces: Face[]): (Face | null)[] {
 
 const fmtTime = (s: number) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`);
 
-async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, format: "gif" | "webp") {
+const sameImage = (a: RGBImage, b: RGBImage) => {
+  if (a.width !== b.width || a.height !== b.height) return false;
+  const x = new Uint32Array(a.data.buffer, a.data.byteOffset, a.data.length / 4);
+  const y = new Uint32Array(b.data.buffer, b.data.byteOffset, b.data.length / 4);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+};
+
+async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, format: "gif" | "webp", step: number) {
   if (!anim || !scene) throw new Error("Primero elige la animación");
   const latent = new ort.Tensor("float32", await sourceLatent(id), [1, 512]);
   await session(SWAP, id, "modelo de intercambio");
-  const n = anim.frames.length;
+  // "Fluidez": con step = 2 se procesa un fotograma de cada dos y cada uno dura lo que los dos.
+  const idx: number[] = [];
+  for (let i = 0; i < anim.frames.length; i += step) idx.push(i);
+  const frames = idx.map((i) => anim!.frames[i]);
+  const delays = idx.map((i, k) => {
+    let d = 0;
+    for (let j = i; j < (k + 1 < idx.length ? idx[k + 1] : anim!.frames.length); j++) d += anim!.delays[j];
+    return d;
+  });
+  const n = frames.length;
+  let reused = 0;
   let boxes = faceIdx.map((i) => scene!.faces[i].bbox);
   const out: RGBImage[] = [];
   for (const k of Object.keys(stats)) delete stats[k];
@@ -385,7 +477,13 @@ async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, form
     const elapsed = (performance.now() - t0) / 1000;
     const eta = t > 0 ? ` · quedan ~${fmtTime((elapsed / t) * (n - t))}` : "";
     post({ type: "progress", id, label: `Fotograma ${t + 1} de ${n}${eta}`, value: t / n });
-    const frame = anim.frames[t];
+    const frame = frames[t];
+    // Fotograma idéntico al anterior (muy habitual en GIFs): se reutiliza el resultado.
+    if (t > 0 && sameImage(frame, frames[t - 1])) {
+      out.push(out[t - 1]);
+      reused++;
+      continue;
+    }
     const td = performance.now();
     const faces = t === 0 ? faceIdx.map((i) => scene!.faces[i]) : track(boxes, await detect(frame, id));
     tick("detect", td);
@@ -401,9 +499,9 @@ async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, form
   const useWebp = format === "webp" && (await canEncodeWebp());
   const label = `Creando ${useWebp ? "WebP" : "GIF"}…`;
   const onFrame = (i: number) => post({ type: "progress", id, label, value: (i + 1) / n });
-  const bytes = useWebp ? await encodeWebp(out, anim.delays, onFrame) : await encodeGif(out, anim.delays, onFrame);
+  const bytes = useWebp ? await encodeWebp(out, delays, onFrame) : await encodeGif(out, delays, onFrame);
   const te = performance.now() - t0 - ms;
-  console.info("[mueca] tiempos (ms)", JSON.stringify({ backends: Object.fromEntries(backends), ...Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, Math.round(v)])), encode: Math.round(te), total: Math.round(ms) }));
+  console.info("[mueca] tiempos (ms)", JSON.stringify({ backends: Object.fromEntries(backends), frames: n, reused, ...Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, Math.round(v)])), encode: Math.round(te), total: Math.round(ms) }));
   return { bytes, mime: useWebp ? "image/webp" : "image/gif", ms, frames: n };
 }
 
@@ -482,7 +580,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       }
       case "swapAnim": {
         resetCancel();
-        const r = await swapAnimation(id, req.faces, req, req.format);
+        const r = await swapAnimation(id, req.faces, req, req.format, req.step);
         post({ type: "result", id, data: r }, [r.bytes.buffer]);
         break;
       }

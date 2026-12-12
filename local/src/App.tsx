@@ -3,7 +3,7 @@ import {
   Check, Clapperboard, Download, ImagePlus, Loader2, RotateCcw, Share2, ShieldCheck, Smartphone, Sparkles, Square, Trash2,
   Users, X,
 } from "lucide-react";
-import { engine, type ModelStatus, type Progress } from "./lib/engine";
+import { engine, gpuPreference, onNotice, type ModelStatus, type Progress } from "./lib/engine";
 import { decodeFile, formatMB, toPngBlob } from "./lib/image";
 import { MAX_FRAMES, decodeAnimation, isAnimatedFile } from "./lib/anim";
 import type { Img, SceneFace } from "./lib/protocol";
@@ -59,6 +59,8 @@ export default function App() {
   const [color, setColor] = useState(true);
   const [occlusion, setOcclusion] = useState(true);
   const [outFormat, setOutFormat] = useState<"gif" | "webp">("gif");
+  const [step, setStep] = useState(1);
+  const [gpuNotice, setGpuNotice] = useState(false);
   const [consent, setConsent] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [result, setResult] = useState<Result | null>(null);
@@ -66,6 +68,10 @@ export default function App() {
 
   useEffect(() => {
     engine.status().then(setModels).catch((e: Error) => setModelError(e.message));
+    onNotice(() => {
+      setGpuNotice(true);
+      setModels((m) => (m ? { ...m, gpu: false } : m));
+    });
   }, []);
 
   const startDownload = async () => {
@@ -120,6 +126,7 @@ export default function App() {
         const faces = await engine.setAnimation(a.frames, a.delays);
         const format = file.type === "image/webp" || /\.webp$/i.test(file.name) ? "webp" : "gif";
         setOutFormat(format === "webp" && canEncodeWebp ? "webp" : "gif");
+        setStep(a.delays.length > 40 ? 2 : 1);
         next = {
           kind: "anim", poster: posterUrl, original: URL.createObjectURL(file), width: a.width, height: a.height, faces,
           frames: a.delays.length, sourceFrames: a.sourceFrames, durationMs: a.delays.reduce((s, d) => s + d, 0), format,
@@ -166,7 +173,7 @@ export default function App() {
     try {
       let next: Result;
       if (isAnim) {
-        const r = await engine.swapAnimation(selected, boost, color ? 0.5 : 0, occlusion, outFormat, setProgress);
+        const r = await engine.swapAnimation(selected, boost, color ? 0.5 : 0, occlusion, outFormat, step, setProgress);
         const blob = new Blob([r.bytes as Uint8Array<ArrayBuffer>], { type: r.mime });
         next = { url: URL.createObjectURL(blob), blob, ms: r.ms, ext: r.mime === "image/webp" ? "webp" : "gif", frames: r.frames };
       } else {
@@ -228,6 +235,12 @@ export default function App() {
             <span className="ml-auto text-xs text-ink-500">{models.gpu ? "GPU" : `CPU · ${models.threads} hilo${models.threads > 1 ? "s" : ""}`}</span>
           </div>
         ) : null}
+        {gpuNotice && (
+          <p className="mt-2 text-xs text-sun-300">
+            La GPU de este teléfono dio un resultado incorrecto, así que Mueca sigue con la CPU (más lenta, pero fiable). No se
+            volverá a usar la GPU en este dispositivo salvo que la actives en Ajustes.
+          </p>
+        )}
         {models?.cached && !models.persistent ? (
           <p className="mt-2 text-xs text-sun-300">
             El navegador no permitió guardarlos (¿modo incógnito o poco espacio?): se volverán a descargar la próxima vez.
@@ -392,6 +405,20 @@ export default function App() {
         </div>
         {isAnim && (
           <div className="mt-3">
+            <div className="mb-1.5 text-xs text-ink-400">Fluidez</div>
+            <div className="grid grid-cols-2 gap-2">
+              <Choice on={step === 1} onClick={() => setStep(1)} title="Completa" desc={`${scene!.frames} fotogramas`} />
+              <Choice
+                on={step === 2}
+                onClick={() => setStep(2)}
+                title="Ligera"
+                desc={`${Math.ceil(scene!.frames! / 2)} fotogramas · 2× más rápido`}
+              />
+            </div>
+          </div>
+        )}
+        {isAnim && (
+          <div className="mt-3">
             <div className="mb-1.5 text-xs text-ink-400">Formato del resultado</div>
             <div className="grid grid-cols-2 gap-2">
               <Choice on={outFormat === "gif"} onClick={() => setOutFormat("gif")} title="GIF" desc="Funciona en todas partes" />
@@ -416,6 +443,25 @@ export default function App() {
             <span className="block text-xs text-ink-500">Botellas, vasos, manos, micrófonos… quedan por delante de tu cara.</span>
           </span>
         </label>
+        {"gpu" in navigator && (
+          <label className="mt-3 flex items-start gap-3 text-sm">
+            <input
+              type="checkbox"
+              checked={gpuPreference.enabled()}
+              onChange={(e) => {
+                gpuPreference.set(e.target.checked);
+                location.reload();
+              }}
+              className="mt-0.5 size-4 shrink-0 accent-brand-500"
+            />
+            <span>
+              Acelerar con la GPU
+              <span className="block text-xs text-ink-500">
+                Mucho más rápido si tu teléfono la soporta bien. Si da resultados raros, desactívalo (recarga la página).
+              </span>
+            </span>
+          </label>
+        )}
         <label className="mt-3 flex items-start gap-3 rounded-xl bg-ink-800/60 p-3 text-sm">
           <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 size-4 shrink-0 accent-brand-500" />
           <span>

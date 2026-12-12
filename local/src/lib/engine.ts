@@ -16,10 +16,18 @@ export interface ModelStatus {
 export type Progress = { label: string; value: number }; // value < 0 = indeterminado
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; onProgress?: (p: Progress) => void };
 
-const gpuParam = new URLSearchParams(location.search).get("gpu"); // pruebas: ?gpu=off | ?gpu=force
+// ?gpu=off | ?gpu=force | ?gpu=broken (pruebas). Sin parámetro, se respeta la preferencia guardada.
+const GPU_PREF = "mueca.gpu";
+const gpuParam = new URLSearchParams(location.search).get("gpu") ?? (localStorage.getItem(GPU_PREF) === "off" ? "off" : null);
+export const gpuPreference = {
+  enabled: () => localStorage.getItem(GPU_PREF) !== "off",
+  set: (on: boolean) => (on ? localStorage.removeItem(GPU_PREF) : localStorage.setItem(GPU_PREF, "off")),
+};
+let noticeHandler: ((kind: "gpu-failed") => void) | null = null;
+export const onNotice = (fn: (kind: "gpu-failed") => void) => (noticeHandler = fn);
 const worker = new Worker(new URL("../worker/engine.worker.ts", import.meta.url), {
   type: "module",
-  name: gpuParam === "off" ? "gpu-off" : gpuParam === "force" ? "gpu-force" : "mueca",
+  name: gpuParam === "off" ? "gpu-off" : gpuParam === "force" ? "gpu-force" : gpuParam === "broken" ? "gpu-broken" : "mueca",
 });
 const pending = new Map<number, Pending>();
 // Con aislamiento entre orígenes (COOP/COEP) hay SharedArrayBuffer: cancelar es inmediato
@@ -30,6 +38,11 @@ let nextId = 1;
 
 worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
   const msg = ev.data;
+  if (msg.type === "notice") {
+    if (msg.kind === "gpu-failed") gpuPreference.set(false); // no volver a intentarlo en este dispositivo
+    noticeHandler?.(msg.kind);
+    return;
+  }
   const p = pending.get(msg.id);
   if (!p) return;
   if (msg.type === "progress") p.onProgress?.({ label: msg.label, value: msg.value });
@@ -63,8 +76,9 @@ export const engine = {
   setAnimation: (frames: Img[], delays: number[]) =>
     call<SceneFace[]>({ type: "animScene", frames, delays }, undefined, frames.map((f) => f.data.buffer)),
   swapAnimation: (
-    faces: number[], boost: number, color: number, occlusion: boolean, format: "gif" | "webp", onProgress: (p: Progress) => void,
-  ) => call<AnimResult>({ type: "swapAnim", faces, boost, color, occlusion, format }, onProgress),
+    faces: number[], boost: number, color: number, occlusion: boolean, format: "gif" | "webp", step: number,
+    onProgress: (p: Progress) => void,
+  ) => call<AnimResult>({ type: "swapAnim", faces, boost, color, occlusion, format, step }, onProgress),
   /** Detiene el trabajo en curso (la promesa termina con el error "Cancelado"). */
   cancel: () => {
     if (cancelFlag) Atomics.store(cancelFlag, 0, 1);
