@@ -1,4 +1,23 @@
+# Node / Next
 node_modules
-dist
+.next
+out
 *.tsbuildinfo
-public/mediapipe
+next-env.d.ts
+.env*.local
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# datos y modelos (pesados, no van al repositorio)
+backend/data/
+data/
+*.onnx
+
+# entorno
+.env
+!.env.example

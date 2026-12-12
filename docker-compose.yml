@@ -1,0 +1,76 @@
+# FaceSwap Studio — stack completo (CPU por defecto).
+#   docker compose up --build
+# Con GPU NVIDIA:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
+name: faceswap
+
+x-backend: &backend
+  build:
+    context: ./backend
+  image: faceswap-backend:latest
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    QUEUE_MODE: celery
+    REDIS_URL: redis://redis:6379/0
+    STORAGE_DIR: /data/storage
+    MODELS_DIR: /data/models
+  volumes:
+    - storage:/data/storage
+    - models:/data/models
+  restart: unless-stopped
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--protected-mode", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # descarga los modelos una vez (quedan en el volumen "models")
+  models:
+    <<: *backend
+    command: ["python", "scripts/download_models.py"]
+    restart: "no"
+
+  api:
+    <<: *backend
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      models:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.worker", "worker", "--loglevel=info", "--concurrency=1"]
+    healthcheck:
+      disable: true
+    depends_on:
+      redis:
+        condition: service_healthy
+      models:
+        condition: service_completed_successfully
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    image: faceswap-frontend:latest
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  storage:
+  models:

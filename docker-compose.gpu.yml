@@ -1,0 +1,27 @@
+# Override para GPU NVIDIA (requiere NVIDIA Container Toolkit en el host).
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
+x-gpu-build: &gpu-build
+  context: ./backend
+  args:
+    BASE_IMAGE: nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04
+    REQUIREMENTS: requirements-gpu.txt
+
+services:
+  models:
+    build: *gpu-build
+    image: faceswap-backend:gpu
+  api:
+    build: *gpu-build
+    image: faceswap-backend:gpu
+  worker:
+    build: *gpu-build
+    image: faceswap-backend:gpu
+    environment:
+      EXECUTION_PROVIDER: cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
