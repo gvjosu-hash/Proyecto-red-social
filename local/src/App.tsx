@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
-  Check, Clapperboard, Download, ImagePlus, Loader2, RotateCcw, Share2, ShieldCheck, Smartphone, Sparkles, Square, Trash2,
-  Users, X,
+  Baby, Check, Clapperboard, Download, ImagePlus, Loader2, RotateCcw, Share2, ShieldCheck, Smartphone, Sparkles, Square, Trash2,
+  Users, Wand2, X,
 } from "lucide-react";
 import { engine, gpuPreference, onNotice, type ModelStatus, type Progress } from "./lib/engine";
 import { decodeFile, formatMB, toPngBlob } from "./lib/image";
@@ -9,8 +9,10 @@ import { MAX_FRAMES, decodeAnimation, isAnimatedFile } from "./lib/anim";
 import type { Img, SceneFace } from "./lib/protocol";
 import { LogoMark } from "./components/Logo";
 
+type Group = "self" | "a" | "b";
 interface Source {
   key: string;
+  group: Group;
   url: string;
   state: "checking" | "ok" | "noface";
 }
@@ -37,6 +39,14 @@ interface Result {
 }
 
 const MAX_SOURCES = 5;
+const MAX_PARENT = 3;
+/**
+ * Modo bebé: peso de la persona 1 para cada posición del deslizador. El efecto es
+ * muy brusco fuera de este rango (domina una sola persona y aparecen rasgos de
+ * adulto, como barba), por eso es tan estrecho.
+ */
+const MIX = [0.58, 0.54, 0.5, 0.46, 0.42];
+const MIX_LABEL = ["Mucho más a la persona 1", "Algo más a la persona 1", "Mitad y mitad", "Algo más a la persona 2", "Mucho más a la persona 2"];
 const canEncodeWebp = (() => {
   try {
     const c = document.createElement("canvas");
@@ -51,6 +61,8 @@ export default function App() {
   const [models, setModels] = useState<ModelStatus | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [download, setDownload] = useState<Progress | null>(null);
+  const [mode, setMode] = useState<"swap" | "baby">("swap");
+  const [mix, setMix] = useState(2);
   const [sources, setSources] = useState<Source[]>([]);
   const [scene, setScene] = useState<Scene | null>(null);
   const [sceneBusy, setSceneBusy] = useState<string | null>(null);
@@ -89,15 +101,16 @@ export default function App() {
     }
   };
 
-  const addSources = async (files: FileList | null) => {
+  const addSources = async (files: FileList | null, group: Group) => {
     if (!files) return;
-    const list = [...files].slice(0, MAX_SOURCES - sources.length);
+    const max = group === "self" ? MAX_SOURCES : MAX_PARENT;
+    const list = [...files].slice(0, max - sources.filter((s) => s.group === group).length);
     for (const file of list) {
       const key = crypto.randomUUID();
       try {
         const { img, url } = await decodeFile(file, 1280);
-        setSources((s) => [...s, { key, url, state: "checking" }]);
-        const { found } = await engine.addSource(key, img);
+        setSources((s) => [...s, { key, group, url, state: "checking" }]);
+        const { found } = await engine.addSource(key, img, group);
         setSources((s) => s.map((x) => (x.key === key ? { ...x, state: found ? "ok" : "noface" } : x)));
       } catch (e) {
         setError((e as Error).message);
@@ -153,20 +166,26 @@ export default function App() {
   const toggleFace = (i: number) =>
     setSelected((s) => (s.includes(i) ? s.filter((x) => x !== i) : [...s, i].sort((a, b) => a - b)));
 
-  const okSources = sources.filter((s) => s.state === "ok").length;
+  const ok = (g: Group) => sources.some((s) => s.group === g && s.state === "ok");
+  const baby = mode === "baby";
   const isAnim = scene?.kind === "anim";
   const missing = !models?.cached
     ? "Descarga primero los modelos"
-    : !okSources
+    : baby && !ok("a")
+      ? "Añade una foto con la cara de la persona 1"
+      : baby && !ok("b")
+        ? "Añade una foto con la cara de la persona 2"
+        : !baby && !ok("self")
       ? "Añade una foto tuya con la cara visible"
       : !scene
-        ? "Elige la foto o el GIF de la escena"
+        ? baby ? "Elige la foto base del niño o niña" : "Elige la foto o el GIF de la escena"
         : !selected.length
           ? "Toca al menos una cara en la escena"
           : !consent
             ? "Confirma el consentimiento"
             : null;
 
+  const mixValue = baby ? MIX[mix] : null;
   const generate = async () => {
     setError(null);
     setProgress({ label: "Preparando…", value: -1 });
@@ -174,11 +193,11 @@ export default function App() {
     try {
       let next: Result;
       if (isAnim) {
-        const r = await engine.swapAnimation(selected, boost, color ? 0.5 : 0, occlusion, glasses, outFormat, step, setProgress);
+        const r = await engine.swapAnimation(selected, boost, color ? 0.5 : 0, occlusion, glasses, mixValue, outFormat, step, setProgress);
         const blob = new Blob([r.bytes as Uint8Array<ArrayBuffer>], { type: r.mime });
         next = { url: URL.createObjectURL(blob), blob, ms: r.ms, ext: r.mime === "image/webp" ? "webp" : "gif", frames: r.frames };
       } else {
-        const out = await engine.swap(selected, boost, color ? 0.5 : 0, occlusion, glasses, setProgress);
+        const out = await engine.swap(selected, boost, color ? 0.5 : 0, occlusion, glasses, mixValue, setProgress);
         const blob = await toPngBlob(out as Img);
         next = { url: URL.createObjectURL(blob), blob, ms: out.ms, ext: "png" };
       }
@@ -284,41 +303,88 @@ export default function App() {
         {modelError && <p className="mt-2 text-sm text-rose-400">{modelError}</p>}
       </Card>
 
+      {/* --------------------------------------------------------- Modo */}
+      <div role="tablist" aria-label="Modo" className="grid grid-cols-2 gap-1 rounded-2xl border border-ink-800 bg-ink-900/70 p-1">
+        {([
+          { k: "swap", t: "Cambiar cara", I: Wand2 },
+          { k: "baby", t: "Nuestro bebé", I: Baby },
+        ] as const).map(({ k, t, I }) => (
+          <button
+            key={k}
+            role="tab"
+            aria-selected={mode === k}
+            onClick={() => setMode(k)}
+            className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-medium transition ${
+              mode === k ? "bg-gradient-to-r from-brand-500 to-sun-400 text-ink-950" : "text-ink-400 active:bg-ink-800"
+            }`}
+          >
+            <I className="size-4" /> {t}
+          </button>
+        ))}
+      </div>
+
       {/* --------------------------------------------------------- Paso 1 */}
-      <Card>
-        <Step n={1} title="Tus fotos" hint={`Tu cara, de frente y con buena luz. Hasta ${MAX_SOURCES}: más fotos = parecido más fiel.`} />
-        <div className="mt-3 grid grid-cols-4 gap-2">
-          {sources.map((s) => (
-            <div key={s.key} className="relative aspect-square overflow-hidden rounded-xl bg-ink-800">
-              <img src={s.url} alt="" className="size-full object-cover" />
-              <span
-                className={`absolute bottom-1 left-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
-                  s.state === "ok" ? "bg-emerald-500/90 text-ink-950" : s.state === "noface" ? "bg-rose-500/90" : "bg-ink-900/80"
-                }`}
-              >
-                {s.state === "ok" ? "Cara ✓" : s.state === "noface" ? "Sin cara" : "…"}
-              </span>
-              <button
-                onClick={() => removeSource(s.key)}
-                aria-label="Quitar foto"
-                className="absolute top-1 right-1 grid size-6 place-items-center rounded-full bg-ink-950/70"
-              >
-                <X className="size-3.5" />
-              </button>
+      {baby ? (
+        <Card>
+          <Step n={1} title="Las dos personas" hint="Una foto de cada uno (hasta 3), de frente y con buena luz. Mueca mezcla los rasgos de los dos." />
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            {(["a", "b"] as const).map((g, i) => (
+              <div key={g}>
+                <div className="mb-1.5 text-xs font-medium text-ink-400">Persona {i + 1}</div>
+                <SourceGrid
+                  items={sources.filter((s) => s.group === g)}
+                  max={MAX_PARENT}
+                  cols="grid-cols-2"
+                  onAdd={(f) => addSources(f, g)}
+                  onRemove={removeSource}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="mt-4">
+            <div className="mb-1 flex justify-between text-xs text-ink-400">
+              <span>Persona 1</span>
+              <span className="font-medium text-ink-200">{MIX_LABEL[mix]}</span>
+              <span>Persona 2</span>
             </div>
-          ))}
-          {sources.length < MAX_SOURCES && (
-            <label className="grid aspect-square cursor-pointer place-items-center rounded-xl border border-dashed border-ink-700 text-ink-400 active:bg-ink-800">
-              <ImagePlus className="size-6" />
-              <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => (addSources(e.target.files), (e.target.value = ""))} />
-            </label>
-          )}
-        </div>
-      </Card>
+            <input
+              type="range"
+              min={0}
+              max={MIX.length - 1}
+              step={1}
+              value={mix}
+              onChange={(e) => setMix(Number(e.target.value))}
+              aria-label="¿A quién se parece más?"
+              className="w-full accent-brand-500"
+            />
+          </div>
+        </Card>
+      ) : (
+        <Card>
+          <Step n={1} title="Tus fotos" hint={`Tu cara, de frente y con buena luz. Hasta ${MAX_SOURCES}: más fotos = parecido más fiel.`} />
+          <div className="mt-3">
+            <SourceGrid
+              items={sources.filter((s) => s.group === "self")}
+              max={MAX_SOURCES}
+              cols="grid-cols-4"
+              onAdd={(f) => addSources(f, "self")}
+              onRemove={removeSource}
+            />
+          </div>
+        </Card>
+      )}
 
       {/* --------------------------------------------------------- Paso 2 */}
       <Card>
-        <Step n={2} title="La escena" hint="Una foto, un GIF o un WebP animado. Toca las caras que quieres cambiar." />
+        {baby ? (
+          <Step
+            n={2}
+            title="La foto del niño o niña"
+            hint="Una foto de un niño o niña de frente: el pelo, la ropa y la pose salen de aquí; la cara, de los dos. Truco: usa una foto de cuando uno de ustedes era pequeño. También vale un GIF."
+          />
+        ) : (
+          <Step n={2} title="La escena" hint="Una foto, un GIF o un WebP animado. Toca las caras que quieres cambiar." />
+        )}
         <div className="mt-3">
           {scene ? (
             <div className="space-y-2">
@@ -381,7 +447,7 @@ export default function App() {
           ) : (
             <label className="flex aspect-[4/3] cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-ink-700 text-ink-400 active:bg-ink-800">
               {sceneBusy ? <Loader2 className="size-6 animate-spin text-brand-400" /> : <ImagePlus className="size-7" />}
-              <span className="text-sm">{sceneBusy ?? "Elegir foto o GIF"}</span>
+              <span className="text-sm">{sceneBusy ?? (baby ? "Elegir la foto del niño o niña" : "Elegir foto o GIF")}</span>
               <input type="file" accept="image/*" className="hidden" onChange={(e) => (pickScene(e.target.files), (e.target.value = ""))} />
             </label>
           )}
@@ -474,7 +540,9 @@ export default function App() {
           <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 size-4 shrink-0 accent-brand-500" />
           <span>
             <ShieldCheck className="mr-1 inline size-4 text-emerald-400" />
-            Tengo permiso de las personas que aparecen y no usaré el resultado para engañar, acosar ni suplantar a nadie.
+            {baby
+              ? "Las dos personas están de acuerdo, tengo permiso para usar la foto del niño o niña y no usaré el resultado para engañar ni acosar a nadie."
+              : "Tengo permiso de las personas que aparecen y no usaré el resultado para engañar, acosar ni suplantar a nadie."}
           </span>
         </label>
       </Card>
@@ -508,6 +576,11 @@ export default function App() {
               </button>
             )}
           </div>
+          {baby && (
+            <p className="mt-2 text-xs text-sun-300">
+              Es un juego: mezcla los rasgos de los dos sobre otra cara, pero no predice cómo sería un hijo de verdad.
+            </p>
+          )}
           <p className="mt-2 text-xs text-ink-500">El archivo lleva una marca interna que indica que fue generado con IA.</p>
         </Card>
       )}
@@ -537,7 +610,7 @@ export default function App() {
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-brand-500 to-sun-400 py-3.5 font-semibold text-ink-950 disabled:from-ink-800 disabled:to-ink-800 disabled:text-ink-500"
               >
                 {result ? <RotateCcw className="size-4" /> : <Sparkles className="size-4" />}
-                {result ? "Volver a crear" : isAnim ? "Crear GIF" : "Crear montaje"}
+                {result ? "Volver a crear" : baby ? "Crear nuestro bebé" : isAnim ? "Crear GIF" : "Crear montaje"}
               </button>
               {missing && <p className="mt-1.5 text-center text-xs text-ink-500">{missing}</p>}
             </>
@@ -554,6 +627,40 @@ async function imgToUrl(img: Img): Promise<string> {
   c.height = img.height;
   c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
   return new Promise((r) => c.toBlob((b) => r(URL.createObjectURL(b!)), "image/jpeg", 0.9));
+}
+
+function SourceGrid({
+  items, max, cols, onAdd, onRemove,
+}: { items: Source[]; max: number; cols: string; onAdd: (f: FileList | null) => void; onRemove: (key: string) => void }) {
+  return (
+    <div className={`grid ${cols} gap-2`}>
+      {items.map((s) => (
+        <div key={s.key} className="relative aspect-square overflow-hidden rounded-xl bg-ink-800">
+          <img src={s.url} alt="" className="size-full object-cover" />
+          <span
+            className={`absolute bottom-1 left-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+              s.state === "ok" ? "bg-emerald-500/90 text-ink-950" : s.state === "noface" ? "bg-rose-500/90" : "bg-ink-900/80"
+            }`}
+          >
+            {s.state === "ok" ? "Cara ✓" : s.state === "noface" ? "Sin cara" : "…"}
+          </span>
+          <button
+            onClick={() => onRemove(s.key)}
+            aria-label="Quitar foto"
+            className="absolute top-1 right-1 grid size-6 place-items-center rounded-full bg-ink-950/70"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      ))}
+      {items.length < max && (
+        <label className="grid aspect-square cursor-pointer place-items-center rounded-xl border border-dashed border-ink-700 text-ink-400 active:bg-ink-800">
+          <ImagePlus className="size-6" />
+          <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => (onAdd(e.target.files), (e.target.value = ""))} />
+        </label>
+      )}
+    </div>
+  );
 }
 
 function Card({ children, id }: { children: React.ReactNode; id?: string }) {

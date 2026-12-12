@@ -198,8 +198,10 @@ const largest = (faces: Face[]) =>
   }, null);
 
 // ---------------------------------------------------------------- estado
-const sources = new Map<string, { img: RGBImage; face: Face }>();
-let identity: { key: string; latent: Float32Array } | null = null;
+/** Fotos de origen. group: "self" = cambiar cara; "a" / "b" = las dos personas del modo bebé. */
+type Group = "self" | "a" | "b";
+const sources = new Map<string, { img: RGBImage; face: Face; group: Group }>();
+const groupCache = new Map<Group, { key: string; emb: Float32Array }>();
 let scene: { img: RGBImage; faces: Face[] } | null = null;
 
 /** Embedding ArcFace normalizado de una cara (5 puntos) de `img`. */
@@ -211,17 +213,26 @@ async function embedFace(img: RGBImage, kps: Pt[], id: number): Promise<Float32A
 }
 const dot = (a: Float32Array, b: Float32Array) => a.reduce((s, v, i) => s + v * b[i], 0);
 
-async function sourceLatent(id: number): Promise<Float32Array> {
-  const keys = [...sources.keys()].sort().join("|");
-  if (identity?.key === keys) return identity.latent;
-  if (!sources.size) throw new Error("Añade al menos una foto tuya con la cara visible");
-  post({ type: "progress", id, label: "Aprendiendo tu cara…", value: -1 });
+/** Identidad media (normalizada) de las fotos de un grupo, o null si no hay ninguna. */
+async function groupEmbedding(group: Group, id: number): Promise<Float32Array | null> {
+  const list = [...sources.entries()].filter(([, s]) => s.group === group).sort(([a], [b]) => (a < b ? -1 : 1));
+  if (!list.length) return null;
+  const key = list.map(([k]) => k).join("|");
+  const hit = groupCache.get(group);
+  if (hit?.key === key) return hit.emb;
+  post({ type: "progress", id, label: group === "self" ? "Aprendiendo tu cara…" : "Aprendiendo las caras…", value: -1 });
   const sum = new Float32Array(512);
-  for (const { img, face } of sources.values()) {
+  for (const [, { img, face }] of list) {
     const emb = await embedFace(img, face.kps, id);
     for (let i = 0; i < 512; i++) sum[i] += emb[i];
   }
   const emb = l2normalize(sum);
+  groupCache.set(group, { key, emb });
+  return emb;
+}
+
+/** Embedding de identidad → vector latente que espera el modelo de intercambio (× emap). */
+async function toLatent(emb: Float32Array): Promise<Ort.Tensor> {
   const E = await getEmap();
   const latent = new Float32Array(512);
   for (let i = 0; i < 512; i++) {
@@ -230,8 +241,37 @@ async function sourceLatent(id: number): Promise<Float32Array> {
     const row = i * 512;
     for (let j = 0; j < 512; j++) latent[j] += e * E[row + j];
   }
-  identity = { key: keys, latent: l2normalize(latent) };
-  return identity.latent;
+  return new ort.Tensor("float32", l2normalize(latent), [1, 512]);
+}
+
+/**
+ * Modo "nuestro bebé". La identidad de cada niño/a de la escena es
+ *   normalize( β·normalize(w·A + (1−w)·B) + (1−β)·C )
+ * con A y B las dos personas y C la propia cara del niño/a de la foto base: esa
+ * parte de C conserva los rasgos infantiles (sin ella salen rasgos de adulto, p.
+ * ej. barba). El efecto de w es muy brusco (con w = 0.65 ya domina una persona),
+ * así que la interfaz solo ofrece 0.42…0.58.
+ */
+const BABY_BETA = 0.75;
+
+/** Un vector latente por cara elegida (en animaciones: según el primer fotograma). */
+async function latentsFor(id: number, faces: Face[], opts: SwapOpts): Promise<Ort.Tensor[]> {
+  if (opts.mix === null) {
+    const self = await groupEmbedding("self", id);
+    if (!self) throw new Error("Añade al menos una foto tuya con la cara visible");
+    const l = await toLatent(self);
+    return faces.map(() => l);
+  }
+  const [a, b] = [await groupEmbedding("a", id), await groupEmbedding("b", id)];
+  if (!a || !b) throw new Error("Añade una foto con la cara visible de cada persona");
+  const w = Math.min(1, Math.max(0, opts.mix));
+  const parents = l2normalize(a.map((v, i) => w * v + (1 - w) * b[i]));
+  const out: Ort.Tensor[] = [];
+  for (const f of faces) {
+    const child = await embedFace(scene!.img, f.kps, id);
+    out.push(await toLatent(l2normalize(parents.map((v, i) => BABY_BETA * v + (1 - BABY_BETA) * child[i]))));
+  }
+  return out;
 }
 
 /**
@@ -306,6 +346,8 @@ interface SwapOpts {
   color: number;
   occlusion: boolean;
   glasses: boolean;
+  /** modo "nuestro bebé": peso de la persona 1 (0…1); null = intercambio normal */
+  mix: number | null;
 }
 
 /** Tiempos acumulados por etapa (ms), para diagnosticar rendimiento. */
@@ -462,16 +504,14 @@ const copyImg = (img: RGBImage): RGBImage => ({ width: img.width, height: img.he
 
 async function swap(id: number, faceIdx: number[], opts: SwapOpts): Promise<RGBImage> {
   if (!scene) throw new Error("Primero elige la foto de la escena");
-  const latent = new ort.Tensor("float32", await sourceLatent(id), [1, 512]);
+  const latents = await latentsFor(id, faceIdx.map((i) => scene!.faces[i]).filter(Boolean), opts);
   const out = copyImg(scene.img);
   const steps = faceIdx.length * opts.boost * opts.boost;
   let done = 0;
-  for (const [n, fi] of faceIdx.entries()) {
-    const face = scene.faces[fi];
-    if (!face) continue;
+  for (const [n, face] of faceIdx.map((i) => scene!.faces[i]).filter(Boolean).entries()) {
     const label = `Intercambiando cara ${n + 1} de ${faceIdx.length}…`;
     post({ type: "progress", id, label, value: done / steps });
-    await swapFace(scene.img, out, face, latent, opts, id, () => post({ type: "progress", id, label, value: ++done / steps }));
+    await swapFace(scene.img, out, face, latents[n], opts, id, () => post({ type: "progress", id, label, value: ++done / steps }));
   }
   return out;
 }
@@ -622,7 +662,7 @@ const sameImage = (a: RGBImage, b: RGBImage) => {
 
 async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, format: "gif" | "webp", step: number) {
   if (!anim || !scene) throw new Error("Primero elige la animación");
-  const latent = new ort.Tensor("float32", await sourceLatent(id), [1, 512]);
+  const latents = await latentsFor(id, faceIdx.map((i) => scene!.faces[i]), opts);
   // "Fluidez": con step = 2 se procesa un fotograma de cada dos y cada uno dura lo que los dos.
   const idx: number[] = [];
   for (let i = 0; i < anim.frames.length; i += step) idx.push(i);
@@ -664,7 +704,7 @@ async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, form
     const res = copyImg(frame);
     for (const [ti, tr] of kps.entries()) {
       const k = tr[t];
-      if (k) await swapFace(frame, res, { bbox: boxOf(k), score: 1, kps: k, glasses: hasGlasses[ti] }, latent, opts, id);
+      if (k) await swapFace(frame, res, { bbox: boxOf(k), score: 1, kps: k, glasses: hasGlasses[ti] }, latents[ti], opts, id);
     }
     out.push(res);
   }
@@ -728,7 +768,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       case "source": {
         const faces = await detect(req.image, id);
         const face = largest(faces);
-        if (face) sources.set(req.key, { img: req.image, face });
+        if (face) sources.set(req.key, { img: req.image, face, group: req.group });
         post({ type: "result", id, data: { found: !!face } });
         break;
       }

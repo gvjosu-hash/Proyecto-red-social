@@ -68,17 +68,18 @@ function call<T>(req: Request, onProgress?: (p: Progress) => void, transfer: Tra
 export const engine = {
   status: () => call<ModelStatus>({ type: "status" }),
   download: (onProgress: (p: Progress) => void) => call<null>({ type: "download" }, onProgress),
-  addSource: (key: string, image: Img) => call<{ found: boolean }>({ type: "source", key, image }),
+  addSource: (key: string, image: Img, group: "self" | "a" | "b") => call<{ found: boolean }>({ type: "source", key, image, group }),
   removeSource: (key: string) => call<null>({ type: "removeSource", key }),
   setScene: (image: Img) => call<SceneFace[]>({ type: "scene", image }),
-  swap: (faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, onProgress: (p: Progress) => void) =>
-    call<Img & { ms: number }>({ type: "swap", faces, boost, color, occlusion, glasses }, onProgress),
+  /** mix: modo "nuestro bebé" (peso de la persona 1); null = cambiar cara */
+  swap: (faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, mix: number | null, onProgress: (p: Progress) => void) =>
+    call<Img & { ms: number }>({ type: "swap", faces, boost, color, occlusion, glasses, mix }, onProgress),
   setAnimation: (frames: Img[], delays: number[]) =>
     call<SceneFace[]>({ type: "animScene", frames, delays }, undefined, frames.map((f) => f.data.buffer)),
   swapAnimation: (
-    faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, format: "gif" | "webp", step: number,
-    onProgress: (p: Progress) => void,
-  ) => call<AnimResult>({ type: "swapAnim", faces, boost, color, occlusion, glasses, format, step }, onProgress),
+    faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, mix: number | null, format: "gif" | "webp",
+    step: number, onProgress: (p: Progress) => void,
+  ) => call<AnimResult>({ type: "swapAnim", faces, boost, color, occlusion, glasses, mix, format, step }, onProgress),
   /** Detiene el trabajo en curso (la promesa termina con el error "Cancelado"). */
   cancel: () => {
     if (cancelFlag) Atomics.store(cancelFlag, 0, 1);

@@ -46,6 +46,17 @@
 - **Salida** (`src/worker/encode.ts`): GIF con `gifenc` (paleta por fotograma) o **WebP animado** montando el contenedor ANIM/ANMF a partir de fotogramas WebP del navegador (Chrome/Android/Edge/Firefox). Por defecto, el mismo formato que la entrada.
 - Botón para **cancelar**; la pantalla no se apaga mientras trabaja (Wake Lock).
 
+### Modo "Nuestro bebé"
+
+Mezcla los rasgos de dos personas en la cara de un niño o niña. Es un juego, no una predicción real.
+
+1. Se calcula la identidad ArcFace media de cada persona (hasta 3 fotos por persona): A y B.
+2. Se mezclan: `P = normalize(w·A + (1−w)·B)`. El deslizador ofrece `w` entre 0.42 y 0.58. Fuera de ese rango domina una sola persona y aparecen rasgos de adulto, como la barba.
+3. La identidad final de cada cara de la foto base es `normalize(0.75·P + 0.25·C)`, donde C es la propia cara del niño/a. Esa parte conserva los rasgos infantiles.
+4. A partir de ahí es el mismo intercambio que el modo normal, así que también sirve un GIF como base.
+
+Mueca no incluye fotos de niños, por licencias y por privacidad. Quien la usa sube la foto base: lo ideal es una foto de infancia de uno de los dos.
+
 ### Rendimiento orientativo
 
 | | Foto (Rápida) | GIF 30 fotogramas |
