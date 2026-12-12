@@ -6,13 +6,14 @@
 //  arcface_w600k_r50   identidad (embedding 512)
 //  inswapper_128_fp16w intercambio de cara 128 px (con "pixel boost" opcional)
 //  xseg_1              oclusiones: lo que tapa la cara (botellas, manos, micrófonos…)
+//  bisenet_resnet_18   segmentación facial: localiza los lentes de la escena para conservarlos
 
 import type * as Ort from "onnxruntime-web/wasm";
 import { loadModel, isCached, modelSize, getManifest, persistent, pruneCache } from "./models";
 import {
   type Affine, type Pt, type RGBImage,
   arcfaceTemplate, similarity, warpCrop, toCHW, faceMask, matchColor, pasteBack, l2normalize,
-  gaussianBlur, resizeMask,
+  gaussianBlur, resizeMask, lightness, dilate,
 } from "./imaging";
 import type { WorkerRequest, WorkerResponse, SceneFace } from "../lib/protocol";
 import { canEncodeWebp, encodeGif, encodeWebp } from "./encode";
@@ -54,12 +55,15 @@ const ARC = "arcface_w600k_r50";
 const SWAP = "inswapper_128_fp16w"; // pesos fp16, cálculo fp32 (funciona en cualquier GPU)
 const EMAP = "inswapper_emap";
 const XSEG = "xseg_1";
-export const HEAVY = [DET, ARC, SWAP, EMAP, XSEG];
+const PARSER = "bisenet_resnet_18";
+export const HEAVY = [DET, ARC, SWAP, EMAP, XSEG, PARSER];
 
 interface Face {
   bbox: [number, number, number, number];
   score: number;
   kps: Pt[];
+  /** false si ya se sabe que no lleva lentes (en animaciones, por el primer fotograma) */
+  glasses?: boolean;
 }
 
 const post = (msg: WorkerResponse, transfer: Transferable[] = []) => self.postMessage(msg, transfer);
@@ -252,10 +256,56 @@ async function occlusionMask(img: RGBImage, kps: Pt[], size: number, id: number)
   return m.map((v) => (Math.min(1, Math.max(0.5, v)) - 0.5) * 2);
 }
 
+/**
+ * Zona de lentes (clase 6 de BiSeNet/CelebAMask-HQ) en el recorte alineado de la
+ * escena original, a `size` px, dilatada y suavizada. null si no hay lentes.
+ */
+async function glassesMask(img: RGBImage, kps: Pt[], size: number, id: number): Promise<Float32Array | null> {
+  const parser = await session(PARSER, id, "detector de lentes");
+  const P = 512;
+  const crop = warpCrop(img, similarity(kps, arcfaceTemplate(P)), P);
+  const plane = P * P, input = new Float32Array(plane * 3);
+  const mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
+  for (let p = 0; p < plane; p++) for (let c = 0; c < 3; c++) input[p + c * plane] = (crop[p * 3 + c] - mean[c]) / std[c];
+  const r = await parser.run({ [parser.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, P, P]) });
+  const logits = r[parser.outputNames[0]].data as Float32Array; // [1, 19, P, P]
+  const g = new Float32Array(plane);
+  let count = 0;
+  for (let p = 0; p < plane; p++) {
+    const v = logits[6 * plane + p];
+    let isMax = true;
+    for (let c = 0; c < 19 && isMax; c++) if (c !== 6 && logits[c * plane + p] > v) isMax = false;
+    if (isMax) (g[p] = 1), count++;
+  }
+  if (count < plane * 0.004) return null;
+  const m = resizeMask(g, P, size);
+  return gaussianBlur(dilate(m, size, Math.max(1, Math.round((2 * size) / 256))), size, (2 * size) / 256);
+}
+
+/**
+ * Devuelve la montura (y cristales oscuros) del original sobre el resultado: dentro
+ * de la zona de lentes, donde el original es claramente MÁS OSCURO que la cara
+ * nueva. El modelo de intercambio tiende a desvanecer la montura; los ojos, en
+ * cambio, se oscurecen igual en ambos y no se recuperan (siguen siendo los tuyos).
+ */
+function restoreGlasses(fake: Float32Array, crop: Float32Array, g: Float32Array, size: number): Float32Array {
+  const Lf = lightness(fake), Lo = lightness(crop);
+  let a: Float32Array = new Float32Array(size * size);
+  for (let p = 0; p < a.length; p++) a[p] = Math.min(1, Math.max(0, (Lf[p] - Lo[p] - 4.7) / 9.8));
+  a = gaussianBlur(a, size, (0.8 * size) / 256);
+  const out = new Float32Array(fake.length);
+  for (let p = 0; p < a.length; p++) {
+    const w = a[p] * g[p];
+    for (let c = 0; c < 3; c++) out[p * 3 + c] = fake[p * 3 + c] * (1 - w) + crop[p * 3 + c] * w;
+  }
+  return out;
+}
+
 interface SwapOpts {
   boost: number;
   color: number;
   occlusion: boolean;
+  glasses: boolean;
 }
 
 /** Tiempos acumulados por etapa (ms), para diagnosticar rendimiento. */
@@ -390,7 +440,14 @@ async function swapFace(
     mask = mask.map((v, i) => v * occ[i]);
   }
   const tp = performance.now();
-  pasteBack(out, matchColor(fake, crop, mask, opts.color), m, mask, size);
+  let result = matchColor(fake, crop, mask, opts.color);
+  if (opts.glasses && face.glasses !== false) {
+    const tg = performance.now();
+    const g = await glassesMask(img, face.kps, size, id);
+    if (g) result = restoreGlasses(result, crop, g, size);
+    tick("glasses", tg);
+  }
+  pasteBack(out, result, m, mask, size);
   tick("blend", tp);
 }
 
@@ -584,6 +641,10 @@ async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, form
   // ---- 1ª pasada: localizar cada cara elegida en todos los fotogramas
   const kps = await locateFaces(id, frames, faceIdx.map((i) => scene!.faces[i]));
   await session(SWAP, id, "modelo de intercambio"); // sustituye al de identidad en memoria
+  // ¿Lleva lentes cada cara elegida? Se mira solo en el primer fotograma, para no
+  // pagar la segmentación en cada fotograma de quien no los lleva.
+  const hasGlasses: boolean[] = [];
+  for (const tr of kps) hasGlasses.push(opts.glasses && !!tr[0] && !!(await glassesMask(frames[0], tr[0], 128, id)));
   const tDetect = performance.now();
 
   // ---- 2ª pasada: intercambiar
@@ -601,9 +662,9 @@ async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, form
       continue;
     }
     const res = copyImg(frame);
-    for (const tr of kps) {
+    for (const [ti, tr] of kps.entries()) {
       const k = tr[t];
-      if (k) await swapFace(frame, res, { bbox: boxOf(k), score: 1, kps: k }, latent, opts, id);
+      if (k) await swapFace(frame, res, { bbox: boxOf(k), score: 1, kps: k, glasses: hasGlasses[ti] }, latent, opts, id);
     }
     out.push(res);
   }

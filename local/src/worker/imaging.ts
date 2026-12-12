@@ -232,6 +232,34 @@ export function pasteBack(img: RGBImage, crop: Float32Array, m: Affine, mask: Fl
   }
 }
 
+/** Luminosidad L* (0–100) de un recorte RGB [0,1] HWC. */
+export function lightness(rgb: Float32Array): Float32Array {
+  const n = rgb.length / 3, out = new Float32Array(n), lab = new Float32Array(3);
+  for (let p = 0; p < n; p++) {
+    rgbToLab(rgb[p * 3], rgb[p * 3 + 1], rgb[p * 3 + 2], lab, 0);
+    out[p] = lab[0];
+  }
+  return out;
+}
+
+/** Dilatación (máximo) separable de radio r sobre una máscara cuadrada. */
+export function dilate(src: Float32Array, size: number, r: number): Float32Array {
+  const tmp = new Float32Array(src.length), out = new Float32Array(src.length);
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      let m = 0;
+      for (let i = Math.max(0, x - r); i <= Math.min(size - 1, x + r); i++) m = Math.max(m, src[y * size + i]);
+      tmp[y * size + x] = m;
+    }
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      let m = 0;
+      for (let i = Math.max(0, y - r); i <= Math.min(size - 1, y + r); i++) m = Math.max(m, tmp[i * size + x]);
+      out[y * size + x] = m;
+    }
+  return out;
+}
+
 export function l2normalize(v: Float32Array): Float32Array {
   let s = 0;
   for (const x of v) s += x * x;

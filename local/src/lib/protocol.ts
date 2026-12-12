@@ -16,9 +16,9 @@ export type WorkerRequest =
   | { id: number; type: "source"; key: string; image: Img }
   | { id: number; type: "removeSource"; key: string }
   | { id: number; type: "scene"; image: Img }
-  | { id: number; type: "swap"; faces: number[]; boost: number; color: number; occlusion: boolean }
+  | { id: number; type: "swap"; faces: number[]; boost: number; color: number; occlusion: boolean; glasses: boolean }
   | { id: number; type: "animScene"; frames: Img[]; delays: number[] }
-  | { id: number; type: "swapAnim"; faces: number[]; boost: number; color: number; occlusion: boolean; format: "gif" | "webp"; step: number }
+  | { id: number; type: "swapAnim"; faces: number[]; boost: number; color: number; occlusion: boolean; glasses: boolean; format: "gif" | "webp"; step: number }
   | { id: number; type: "cancel" }
   /** bandera de cancelación compartida (si hay SharedArrayBuffer): el worker la lee al instante */
   | { id: number; type: "init"; cancelFlag: Int32Array | null };

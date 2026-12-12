@@ -71,14 +71,14 @@ export const engine = {
   addSource: (key: string, image: Img) => call<{ found: boolean }>({ type: "source", key, image }),
   removeSource: (key: string) => call<null>({ type: "removeSource", key }),
   setScene: (image: Img) => call<SceneFace[]>({ type: "scene", image }),
-  swap: (faces: number[], boost: number, color: number, occlusion: boolean, onProgress: (p: Progress) => void) =>
-    call<Img & { ms: number }>({ type: "swap", faces, boost, color, occlusion }, onProgress),
+  swap: (faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, onProgress: (p: Progress) => void) =>
+    call<Img & { ms: number }>({ type: "swap", faces, boost, color, occlusion, glasses }, onProgress),
   setAnimation: (frames: Img[], delays: number[]) =>
     call<SceneFace[]>({ type: "animScene", frames, delays }, undefined, frames.map((f) => f.data.buffer)),
   swapAnimation: (
-    faces: number[], boost: number, color: number, occlusion: boolean, format: "gif" | "webp", step: number,
+    faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, format: "gif" | "webp", step: number,
     onProgress: (p: Progress) => void,
-  ) => call<AnimResult>({ type: "swapAnim", faces, boost, color, occlusion, format, step }, onProgress),
+  ) => call<AnimResult>({ type: "swapAnim", faces, boost, color, occlusion, glasses, format, step }, onProgress),
   /** Detiene el trabajo en curso (la promesa termina con el error "Cancelado"). */
   cancel: () => {
     if (cancelFlag) Atomics.store(cancelFlag, 0, 1);

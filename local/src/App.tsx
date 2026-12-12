@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Check, Clapperboard, Download, ImagePlus, Loader2, RotateCcw, Share2, ShieldCheck, Smartphone, Sparkles, Square, Trash2,
   Users, X,
@@ -58,6 +58,7 @@ export default function App() {
   const [boost, setBoost] = useState(1);
   const [color, setColor] = useState(true);
   const [occlusion, setOcclusion] = useState(true);
+  const [glasses, setGlasses] = useState(true);
   const [outFormat, setOutFormat] = useState<"gif" | "webp">("gif");
   const [step, setStep] = useState(1);
   const [gpuNotice, setGpuNotice] = useState(false);
@@ -173,11 +174,11 @@ export default function App() {
     try {
       let next: Result;
       if (isAnim) {
-        const r = await engine.swapAnimation(selected, boost, color ? 0.5 : 0, occlusion, outFormat, step, setProgress);
+        const r = await engine.swapAnimation(selected, boost, color ? 0.5 : 0, occlusion, glasses, outFormat, step, setProgress);
         const blob = new Blob([r.bytes as Uint8Array<ArrayBuffer>], { type: r.mime });
         next = { url: URL.createObjectURL(blob), blob, ms: r.ms, ext: r.mime === "image/webp" ? "webp" : "gif", frames: r.frames };
       } else {
-        const out = await engine.swap(selected, boost, color ? 0.5 : 0, occlusion, setProgress);
+        const out = await engine.swap(selected, boost, color ? 0.5 : 0, occlusion, glasses, setProgress);
         const blob = await toPngBlob(out as Img);
         next = { url: URL.createObjectURL(blob), blob, ms: out.ms, ext: "png" };
       }
@@ -261,7 +262,7 @@ export default function App() {
                 <>
                   <h2 className="font-medium">Descarga los modelos de IA (una sola vez)</h2>
                   <p className="mt-1 text-sm text-ink-400">
-                    Son unos {models ? formatMB(models.size) : "540 MB"}. Mejor con Wi-Fi. Quedan guardados en el navegador para las
+                    Son unos {models ? formatMB(models.size) : "595 MB"}. Mejor con Wi-Fi. Quedan guardados en el navegador para las
                     próximas veces y nada de lo que hagas sale de tu teléfono.
                   </p>
                 </>
@@ -443,6 +444,13 @@ export default function App() {
             <span className="block text-xs text-ink-500">Botellas, vasos, manos, micrófonos… quedan por delante de tu cara.</span>
           </span>
         </label>
+        <label className="mt-3 flex items-start gap-3 text-sm">
+          <input type="checkbox" checked={glasses} onChange={(e) => setGlasses(e.target.checked)} className="mt-0.5 size-4 shrink-0 accent-brand-500" />
+          <span>
+            Conservar los lentes de la escena
+            <span className="block text-xs text-ink-500">Si la persona lleva gafas o lentes de sol, se mantienen sobre tu cara.</span>
+          </span>
+        </label>
         {"gpu" in navigator && (
           <label className="mt-3 flex items-start gap-3 text-sm">
             <input
@@ -601,23 +609,41 @@ function ProgressBar({ p }: { p: Progress }) {
   );
 }
 
-/** Mantén pulsado para ver el original. */
+/**
+ * Mantén pulsado para ver el original. Las dos imágenes están siempre cargadas,
+ * una encima de otra, y solo cambia la opacidad: sin parpadeos al soltar. Se
+ * bloquean la selección de texto y el menú de "copiar/guardar" del teléfono, que
+ * con una pulsación larga aparecían encima.
+ */
 function HoldCompare({ before, after }: { before: string; after: string }) {
   const [hold, setHold] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
+  const noSelect: React.CSSProperties = { userSelect: "none", WebkitUserSelect: "none", WebkitTouchCallout: "none" };
   return (
     <div
-      ref={ref}
       className="relative overflow-hidden rounded-xl bg-ink-800 select-none"
-      onPointerDown={() => setHold(true)}
+      onPointerDown={(e) => {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        setHold(true);
+      }}
       onPointerUp={() => setHold(false)}
       onPointerLeave={() => setHold(false)}
       onPointerCancel={() => setHold(false)}
       onContextMenu={(e) => e.preventDefault()}
-      style={{ touchAction: "pan-y", WebkitTouchCallout: "none" }}
+      onDragStart={(e) => e.preventDefault()}
+      style={{ ...noSelect, touchAction: "pan-y" }}
+      aria-label="Resultado; mantén pulsado para ver el original"
+      role="img"
     >
-      <img src={hold ? before : after} alt="Resultado" className="pointer-events-none block w-full" draggable={false} />
-      <span className="absolute top-2 left-2 rounded-md bg-ink-950/70 px-2 py-0.5 text-xs">
+      <img src={after} alt="Resultado" className="pointer-events-none block w-full" draggable={false} style={noSelect} />
+      <img
+        src={before}
+        alt=""
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-0 size-full object-contain transition-opacity duration-100 ${hold ? "opacity-100" : "opacity-0"}`}
+        draggable={false}
+        style={noSelect}
+      />
+      <span className="pointer-events-none absolute top-2 left-2 rounded-md bg-ink-950/70 px-2 py-0.5 text-xs" style={noSelect}>
         {hold ? "Original" : "Mantén pulsado para ver el original"}
       </span>
     </div>

@@ -10,9 +10,9 @@ OUT=public/models
 CACHE="${MODELS_CACHE:-.models-cache}"   # copia local para no descargar en cada build
 mkdir -p "$OUT" "$CACHE"
 # versión/nombre de cada modelo en facefusion-assets
-SOURCES=(models-3.0.0/retinaface_10g models-3.0.0/arcface_w600k_r50 models-3.0.0/inswapper_128_fp16 models-3.1.0/xseg_1)
+SOURCES=(models-3.0.0/retinaface_10g models-3.0.0/arcface_w600k_r50 models-3.0.0/inswapper_128_fp16 models-3.1.0/xseg_1 models-3.1.0/bisenet_resnet_18)
 # Lo que se publica: el intercambio va con pesos fp16 pero cálculo fp32 (ver fp16-weights-fp32-compute.mjs)
-MODELS=(retinaface_10g arcface_w600k_r50 inswapper_128_fp16w xseg_1)
+MODELS=(retinaface_10g arcface_w600k_r50 inswapper_128_fp16w xseg_1 bisenet_resnet_18)
 
 for s in "${SOURCES[@]}"; do
   m="${s#*/}"
