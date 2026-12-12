@@ -8,6 +8,7 @@ import { decodeFile, formatMB, toPngBlob } from "./lib/image";
 import { MAX_FRAMES, decodeAnimation, isAnimatedFile } from "./lib/anim";
 import type { Img, SceneFace } from "./lib/protocol";
 import { LogoMark } from "./components/Logo";
+import { isNative, nativeSave, nativeShare } from "./lib/native";
 
 type Group = "self" | "a" | "b";
 interface Source {
@@ -203,6 +204,7 @@ export default function App() {
       }
       if (result) URL.revokeObjectURL(result.url);
       setResult(next);
+      setNotice(null);
       requestAnimationFrame(() => document.getElementById("resultado")?.scrollIntoView({ behavior: "smooth" }));
     } catch (e) {
       const msg = (e as Error).message;
@@ -214,8 +216,17 @@ export default function App() {
   };
 
   const fileName = (ext: string) => `mueca-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${ext}`;
-  const save = () => {
+  const [notice, setNotice] = useState<string | null>(null);
+  const save = async () => {
     if (!result) return;
+    if (isNative) {
+      try {
+        setNotice(`Guardado en ${await nativeSave(result.blob, fileName(result.ext))}`);
+      } catch {
+        await nativeShare(result.blob, fileName(result.ext)).catch(() => {}); // sin permiso: que el usuario elija dónde
+      }
+      return;
+    }
     const a = document.createElement("a");
     a.href = result.url;
     a.download = fileName(result.ext);
@@ -223,6 +234,7 @@ export default function App() {
   };
   const share = async () => {
     if (!result) return;
+    if (isNative) return void (await nativeShare(result.blob, fileName(result.ext)).catch(() => {}));
     const file = new File([result.blob], fileName(result.ext), { type: result.blob.type });
     try {
       await navigator.share({ files: [file], title: "Hecho con Mueca" });
@@ -230,12 +242,12 @@ export default function App() {
       /* cancelado */
     }
   };
-  const canShare = !!navigator.canShare?.({ files: [new File([], "x.png", { type: "image/png" })] });
+  const canShare = isNative || !!navigator.canShare?.({ files: [new File([], "x.png", { type: "image/png" })] });
 
   const secs = (ms: number) => (ms / 1000).toFixed(1).replace(".", ",");
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-xl flex-col gap-4 px-4 pt-5 pb-32">
+    <div className="mx-auto flex min-h-dvh max-w-xl flex-col gap-4 px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-32">
       <header className="flex items-center gap-3">
         <LogoMark className="size-11 shrink-0 drop-shadow-[0_6px_18px_rgba(255,106,77,0.35)]" />
         <div className="min-w-0 flex-1">
@@ -576,6 +588,7 @@ export default function App() {
               </button>
             )}
           </div>
+          {notice && <p className="mt-2 text-xs text-emerald-400">{notice}</p>}
           {baby && (
             <p className="mt-2 text-xs text-sun-300">
               Es un juego: mezcla los rasgos de los dos sobre otra cara, pero no predice cómo sería un hijo de verdad.

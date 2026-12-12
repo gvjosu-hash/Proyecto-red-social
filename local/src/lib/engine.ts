@@ -32,8 +32,13 @@ const worker = new Worker(new URL("../worker/engine.worker.ts", import.meta.url)
 const pending = new Map<number, Pending>();
 // Con aislamiento entre orígenes (COOP/COEP) hay SharedArrayBuffer: cancelar es inmediato
 // aunque el worker esté ocupado calculando y no atienda mensajes.
-const cancelFlag = self.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
-worker.postMessage({ type: "init", id: 0, cancelFlag });
+let cancelFlag = typeof SharedArrayBuffer !== "undefined" ? new Int32Array(new SharedArrayBuffer(4)) : null;
+try {
+  worker.postMessage({ type: "init", id: 0, cancelFlag });
+} catch {
+  cancelFlag = null; // SharedArrayBuffer existe pero no se puede compartir con el worker
+  worker.postMessage({ type: "init", id: 0, cancelFlag });
+}
 let nextId = 1;
 
 worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {

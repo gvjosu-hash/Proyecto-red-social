@@ -47,7 +47,9 @@ const ortReady = (async () => {
   ort = gpu ? ((await import("onnxruntime-web/webgpu")) as unknown as typeof Ort) : await import("onnxruntime-web/wasm");
   // Runtime servido tal cual desde public/ort (copiado en postinstall).
   ort.env.wasm.wasmPaths = "/ort/";
-  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+  // Varios hilos necesitan SharedArrayBuffer: en el navegador solo existe con aislamiento entre orígenes
+  // (COOP/COEP); en la app de Android (WebView) suele estar disponible sin más.
+  ort.env.wasm.numThreads = typeof SharedArrayBuffer !== "undefined" ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
 })();
 
 const DET = "retinaface_10g"; // SCRFD 10g: bastante más fiable que el 2.5g con caras pequeñas, giradas o borrosas

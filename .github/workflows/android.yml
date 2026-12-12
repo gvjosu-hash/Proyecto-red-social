@@ -1,0 +1,87 @@
+# Compila Mueca como app de Android (APK) y la publica en la página de Releases
+# del repositorio ("Mueca para Android"). Los modelos de IA van dentro del APK:
+# la app funciona sin conexión y no descarga nada al abrirla.
+name: App Android
+
+on:
+  push:
+    branches: [claude/determined-mayer-27htvv, main]
+    paths: ["local/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: local
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: local/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Caché de modelos
+        uses: actions/cache@v4
+        with:
+          path: local/.models-cache
+          key: models-${{ hashFiles('local/scripts/fetch-models.sh', 'local/scripts/fp16-weights-fp32-compute.mjs') }}
+
+      - run: npm ci
+      - run: bash scripts/fetch-models.sh
+      - name: Web (modelos incluidos)
+        run: npm run build
+        env:
+          VITE_BUNDLED: "1"
+      - run: npx cap sync android
+
+      - name: Clave de firma (si hay secretos)
+        env:
+          KEYSTORE_B64: ${{ secrets.MUECA_KEYSTORE_B64 }}
+        if: env.KEYSTORE_B64 != ''
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/mueca.keystore"
+          echo "MUECA_KEYSTORE=$RUNNER_TEMP/mueca.keystore" >> "$GITHUB_ENV"
+
+      - name: APK
+        working-directory: local/android
+        env:
+          MUECA_KEYSTORE_PASSWORD: ${{ secrets.MUECA_KEYSTORE_PASSWORD }}
+          MUECA_KEY_ALIAS: ${{ secrets.MUECA_KEY_ALIAS }}
+          MUECA_KEY_PASSWORD: ${{ secrets.MUECA_KEY_PASSWORD }}
+        run: |
+          # sin secretos, que la configuración use sus valores por defecto
+          [ -n "$MUECA_KEYSTORE_PASSWORD" ] || unset MUECA_KEYSTORE_PASSWORD MUECA_KEY_ALIAS MUECA_KEY_PASSWORD
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Mueca.apk"
+          ls -la "$GITHUB_WORKSPACE/Mueca.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mueca-apk
+          path: Mueca.apk
+          compression-level: 0
+
+      - name: Publicar en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest "$GITHUB_WORKSPACE/Mueca.apk" \
+            --target "$GITHUB_SHA" --title "Mueca para Android" \
+            --notes "Abre esta página desde el teléfono, toca **Mueca.apk** para descargarla y ábrela para instalar (Android pedirá permitir instalar apps de esta fuente). Los modelos de IA van incluidos: funciona sin conexión. Compilación ${GITHUB_RUN_NUMBER} · ${GITHUB_SHA::7}."

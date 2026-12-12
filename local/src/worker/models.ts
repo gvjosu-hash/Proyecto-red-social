@@ -11,6 +11,11 @@ export type Manifest = Record<string, ModelEntry>;
 const CACHE = "faceswap-models-v1";
 const BASE = "/models/";
 let manifest: Manifest | null = null;
+/**
+ * App de Android: los modelos van dentro del APK y se leen directamente de ahí
+ * (sin descarga y sin copiarlos a la caché, que duplicaría ~700 MB).
+ */
+const BUNDLED = import.meta.env.VITE_BUNDLED === "1";
 // Si el navegador no deja guardar (modo incógnito, poco espacio), se guardan en memoria mientras la página siga abierta.
 const memory = new Map<string, Uint8Array>();
 export let persistent = true;
@@ -38,7 +43,7 @@ export async function isCached(name: string): Promise<boolean> {
   const m = await getManifest();
   const e = m[name];
   if (!e) return false;
-  if (memory.has(name)) return true;
+  if (BUNDLED || memory.has(name)) return true;
   const c = await openCache();
   return !!c && !!(await c.match(key(e)));
 }
@@ -55,7 +60,7 @@ export async function loadModel(name: string, onBytes?: (n: number) => void): Pr
   if (!e) throw new Error(`Modelo desconocido: ${name}`);
   const mem = memory.get(name);
   if (mem) return mem;
-  const c = await openCache();
+  const c = BUNDLED ? null : await openCache();
   const k = key(e);
   if (c) {
     const hit = await c.match(k);
@@ -77,6 +82,7 @@ export async function loadModel(name: string, onBytes?: (n: number) => void): Pr
     }
   }
   if (off !== e.size) throw new Error(`Descarga incompleta de ${name}`);
+  if (BUNDLED) return buf;
   let saved = false;
   if (c) {
     try {
@@ -99,6 +105,7 @@ export async function clearCache() {
 
 /** Borra de la caché los modelos que ya no están en el manifiesto (versiones antiguas). */
 export async function pruneCache() {
+  if (BUNDLED) return;
   const m = await getManifest();
   const c = await openCache();
   if (!c) return;
