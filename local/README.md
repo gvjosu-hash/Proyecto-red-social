@@ -21,13 +21,14 @@
 | Identidad (embedding ArcFace, media de tus fotos) | `arcface_w600k_r50` | 174 MB |
 | Intercambio de cara 128 px (o 256 px con "pixel boost") | `inswapper_128_fp16w` | 278 MB |
 | Oclusiones: lo que tapa la cara (botellas, vasos, manos…) queda por delante | `xseg_1` | 70 MB |
-| Segmentación facial: localiza los lentes de la escena | `bisenet_resnet_18` | 53 MB |
+| Segmentación facial: localiza lentes y piel de la escena | `bisenet_resnet_18` | 53 MB |
 
 - **ONNX Runtime Web** dentro de un Web Worker. Si el dispositivo tiene **WebGPU** (Chrome/Edge en Android y escritorio, Safari 26+), el modelo de intercambio (≈90 % del tiempo) corre en la **GPU**; el resto, y todo cuando no hay GPU, en WebAssembly multihilo (hasta 4 hilos gracias a COOP/COEP).
 - **Validación de la GPU:** algunos chips de móvil calculan mal con WebGPU (salía una "malla de colores"). Cada salida de la GPU se comprueba (correlación con el recorte original, textura y color); si no es plausible, Mueca abandona la GPU, repite en la CPU, avisa y lo recuerda en ese dispositivo. Interruptor manual en Ajustes. Para pruebas: `?gpu=off`, `?gpu=force`, `?gpu=broken` (simula una GPU defectuosa).
 - `inswapper_128_fp16w` es el `inswapper_128_fp16` de FaceFusion transformado en el build (`scripts/fp16-weights-fp32-compute.mjs`): **guarda los pesos en fp16** (misma descarga) pero **calcula en fp32**, así funciona en GPUs sin soporte `shader-f16`.
 - Alineación, máscara de cara, igualación de tono en Lab y pegado de vuelta: puerto en JS de `backend/app/pipeline` (`src/worker/imaging.ts`).
 - **Conservar los lentes de la escena** (activado por defecto): BiSeNet localiza las gafas en la escena original y, dentro de esa zona, se recupera el original solo donde es claramente más oscuro que la cara nueva (montura y cristales oscuros); los ojos siguen siendo los tuyos. En animaciones solo se aplica a las caras que llevan lentes en el primer fotograma (≈ +10 % de tiempo).
+- **Conservar sudor, gotas y brillos** (activado por defecto): el modelo de intercambio genera piel nueva y borraba las gotas (o dejaba trozos de las que el detector de oclusiones tomaba por objetos). Ahora las manchas pequeñas y compactas no cuentan como oclusión, y sobre la piel y la nariz (según BiSeNet) se copia el detalle fino del original alrededor de cada brillo: gota completa con su borde, sobre tu cara. Cuesta ≈ 1,5 s más por foto y en animaciones se calcula en cada fotograma.
 - **Respetar lo que tapa la cara** (activado por defecto): XSeg analiza la escena original y quita de la máscara lo que está delante de la cara.
 - Los modelos se sirven **desde el mismo dominio** partidos en trozos de 40 MB (GitHub no envía cabeceras CORS) y se guardan con la Cache API; las versiones antiguas se borran solas.
 - El resultado lleva una marca de texto `AI-Generated` (chunk `tEXt` en PNG, comentario en GIF).

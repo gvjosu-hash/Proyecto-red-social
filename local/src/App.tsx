@@ -85,6 +85,7 @@ export default function App() {
   const [color, setColor] = useState(true);
   const [occlusion, setOcclusion] = useState(true);
   const [glasses, setGlasses] = useState(true);
+  const [sweat, setSweat] = useState(true);
   const [outFormat, setOutFormat] = useState<"gif" | "webp">("gif");
   const [step, setStep] = useState(1);
   const [gpuNotice, setGpuNotice] = useState(false);
@@ -212,11 +213,11 @@ export default function App() {
         const blob = await toPngBlob(out as Img);
         next = { url: URL.createObjectURL(blob), blob, ms: out.ms, ext: "png", generated: true };
       } else if (isAnim) {
-        const r = await engine.swapAnimation(selected, boost, color ? 0.5 : 0, occlusion, glasses, mixValue, outFormat, step, setProgress);
+        const r = await engine.swapAnimation(selected, boost, color ? 0.5 : 0, occlusion, glasses, sweat, mixValue, outFormat, step, setProgress);
         const blob = new Blob([r.bytes as Uint8Array<ArrayBuffer>], { type: r.mime });
         next = { url: URL.createObjectURL(blob), blob, ms: r.ms, ext: r.mime === "image/webp" ? "webp" : "gif", frames: r.frames };
       } else {
-        const out = await engine.swap(selected, boost, color ? 0.5 : 0, occlusion, glasses, mixValue, setProgress);
+        const out = await engine.swap(selected, boost, color ? 0.5 : 0, occlusion, glasses, sweat, mixValue, setProgress);
         const blob = await toPngBlob(out as Img);
         next = { url: URL.createObjectURL(blob), blob, ms: out.ms, ext: "png" };
       }
@@ -567,6 +568,13 @@ export default function App() {
           <span>
             Conservar los lentes de la escena
             <span className="block text-xs text-ink-500">Si la persona lleva gafas o lentes de sol, se mantienen sobre tu cara.</span>
+          </span>
+        </label>
+        <label className="mt-3 flex items-start gap-3 text-sm">
+          <input type="checkbox" checked={sweat} onChange={(e) => setSweat(e.target.checked)} className="mt-0.5 size-4 shrink-0 accent-brand-500" />
+          <span>
+            Conservar sudor, gotas y brillos
+            <span className="block text-xs text-ink-500">Gotas de sudor, agua o piel brillante de la escena pasan enteras a tu cara.</span>
           </span>
         </label>
         </>)}

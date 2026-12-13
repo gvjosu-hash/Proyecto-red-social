@@ -294,7 +294,36 @@ async function latentsFor(id: number, faces: Face[], opts: SwapOpts): Promise<Or
  * de la escena ORIGINAL, para no pintar la cara nueva encima de una botella, una
  * mano, etc. XSeg trabaja a 256 px con entrada NHWC BGR en [0,1].
  */
-async function occlusionMask(img: RGBImage, kps: Pt[], size: number, id: number): Promise<Float32Array> {
+/**
+ * XSeg toma a veces gotas de sudor o brillos por objetos delante de la cara y deja
+ * ahí trozos de la escena (gotas cortadas). Se ignoran las manchas pequeñas y
+ * compactas; los objetos grandes o alargados (manos, botellas, pajitas) se respetan.
+ */
+function dropSmallOccluders(m: Float32Array, X: number): Float32Array {
+  const out = m.slice();
+  const seen = new Uint8Array(X * X);
+  const maxArea = X * X * 0.006, maxSide = X * 0.08;
+  const stack: number[] = [];
+  for (let s0 = 0; s0 < X * X; s0++) {
+    if (seen[s0] || m[s0] >= 0.5) continue;
+    const comp: number[] = [];
+    let x0 = X, x1 = 0, y0 = X, y1 = 0;
+    stack.push(s0);
+    seen[s0] = 1;
+    while (stack.length) {
+      const p = stack.pop()!;
+      comp.push(p);
+      const x = p % X, y = (p / X) | 0;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const q of [x > 0 ? p - 1 : -1, x < X - 1 ? p + 1 : -1, y > 0 ? p - X : -1, y < X - 1 ? p + X : -1])
+        if (q >= 0 && !seen[q] && m[q] < 0.5) (seen[q] = 1), stack.push(q);
+    }
+    if (comp.length < maxArea && x1 - x0 < maxSide && y1 - y0 < maxSide) for (const p of comp) out[p] = 1;
+  }
+  return out;
+}
+
+async function occlusionMask(img: RGBImage, kps: Pt[], size: number, id: number, keepSmall = true): Promise<Float32Array> {
   const xs = await session(XSEG, id, "detector de objetos delante de la cara");
   const X = 256;
   const crop = warpCrop(img, similarity(kps, arcfaceTemplate(X)), X); // RGB HWC
@@ -305,7 +334,8 @@ async function occlusionMask(img: RGBImage, kps: Pt[], size: number, id: number)
     bgr[p * 3 + 2] = crop[p * 3];
   }
   const r = await xs.run({ [xs.inputNames[0]]: new ort.Tensor("float32", bgr, [1, X, X, 3]) });
-  const raw = (r[xs.outputNames[0]].data as Float32Array).map((v) => (v < 0 ? 0 : v > 1 ? 1 : v));
+  let raw = (r[xs.outputNames[0]].data as Float32Array).map((v) => (v < 0 ? 0 : v > 1 ? 1 : v));
+  if (keepSmall === false) raw = dropSmallOccluders(raw, X) as typeof raw;
   const m = gaussianBlur(resizeMask(raw, X, size), size, (5 * size) / X);
   // misma curva que FaceFusion: (clip(m, 0.5, 1) − 0.5) · 2
   return m.map((v) => (Math.min(1, Math.max(0.5, v)) - 0.5) * 2);
@@ -315,8 +345,12 @@ async function occlusionMask(img: RGBImage, kps: Pt[], size: number, id: number)
  * Zona de lentes (clase 6 de BiSeNet/CelebAMask-HQ) en el recorte alineado de la
  * escena original, a `size` px, dilatada y suavizada. null si no hay lentes.
  */
-async function glassesMask(img: RGBImage, kps: Pt[], size: number, id: number): Promise<Float32Array | null> {
-  const parser = await session(PARSER, id, "detector de lentes");
+/**
+ * Segmentación facial (BiSeNet, clases de CelebAMask-HQ) del recorte alineado a
+ * 512 px: una clase por píxel (1 piel, 6 lentes, 10 nariz…).
+ */
+async function parseFace(img: RGBImage, kps: Pt[], id: number): Promise<Uint8Array> {
+  const parser = await session(PARSER, id, "detector de lentes y piel");
   const P = 512;
   const crop = warpCrop(img, similarity(kps, arcfaceTemplate(P)), P);
   const plane = P * P, input = new Float32Array(plane * 3);
@@ -324,17 +358,76 @@ async function glassesMask(img: RGBImage, kps: Pt[], size: number, id: number): 
   for (let p = 0; p < plane; p++) for (let c = 0; c < 3; c++) input[p + c * plane] = (crop[p * 3 + c] - mean[c]) / std[c];
   const r = await parser.run({ [parser.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, P, P]) });
   const logits = r[parser.outputNames[0]].data as Float32Array; // [1, 19, P, P]
-  const g = new Float32Array(plane);
-  let count = 0;
+  const labels = new Uint8Array(plane);
   for (let p = 0; p < plane; p++) {
-    const v = logits[6 * plane + p];
-    let isMax = true;
-    for (let c = 0; c < 19 && isMax; c++) if (c !== 6 && logits[c * plane + p] > v) isMax = false;
-    if (isMax) (g[p] = 1), count++;
+    let best = 0, bv = logits[p];
+    for (let c = 1; c < 19; c++) if (logits[c * plane + p] > bv) (bv = logits[c * plane + p]), (best = c);
+    labels[p] = best;
   }
-  if (count < plane * 0.004) return null;
-  const m = resizeMask(g, P, size);
+  return labels;
+}
+const PARSE_SIZE = 512;
+
+/** Máscara (a `size` px) de las clases indicadas. */
+function classMask(labels: Uint8Array, classes: number[], size: number): Float32Array {
+  const m = new Float32Array(labels.length);
+  for (let p = 0; p < m.length; p++) if (classes.includes(labels[p])) m[p] = 1;
+  return resizeMask(m, PARSE_SIZE, size);
+}
+
+/** Zona de lentes, dilatada y suavizada; null si no hay lentes. */
+function glassesMaskFrom(labels: Uint8Array, size: number): Float32Array | null {
+  let count = 0;
+  for (let p = 0; p < labels.length; p++) if (labels[p] === 6) count++;
+  if (count < labels.length * 0.004) return null;
+  const m = classMask(labels, [6], size);
   return gaussianBlur(dilate(m, size, Math.max(1, Math.round((2 * size) / 256))), size, (2 * size) / 256);
+}
+
+async function glassesMask(img: RGBImage, kps: Pt[], size: number, id: number): Promise<Float32Array | null> {
+  return glassesMaskFrom(await parseFace(img, kps, id), size);
+}
+
+/**
+ * Sudor, gotas y brillos de la escena. El modelo de intercambio genera piel nueva
+ * y borra estos detalles (o deja trozos: gotas cortadas). Aquí se toman los
+ * detalles finos (paso alto) del original donde hay brillos —lo característico
+ * de una gota o de la piel mojada— y se ponen sobre la cara nueva, solo en piel y
+ * nariz: así no se copian cejas, ojos, labios ni barba de la otra persona.
+ */
+function transferSweat(fake: Float32Array, crop: Float32Array, skin: Float32Array, size: number): Float32Array {
+  const sigma = size / 64; // escala de una gota
+  const n = size * size;
+  const blurRGB = (src: Float32Array) => {
+    const out = new Float32Array(src.length), ch = new Float32Array(n);
+    for (let c = 0; c < 3; c++) {
+      for (let p = 0; p < n; p++) ch[p] = src[p * 3 + c];
+      const b = gaussianBlur(ch, size, sigma);
+      for (let p = 0; p < n; p++) out[p * 3 + c] = b[p];
+    }
+    return out;
+  };
+  const bo = blurRGB(crop), bf = blurRGB(fake);
+  const Lo = lightness(crop), Lbo = lightness(bo), Lf = lightness(fake), Lbf = lightness(bf);
+  // brillos: el original es bastante más claro que su entorno y la cara nueva no
+  let hl: Float32Array = new Float32Array(n);
+  for (let p = 0; p < n; p++) {
+    const ho = Lo[p] - Lbo[p], hf = Lf[p] - Lbf[p];
+    hl[p] = Math.min(1, Math.max(0, (ho - Math.max(hf, 0) - 3) / 5));
+  }
+  // la gota entera (cuerpo y borde oscuro) alrededor de cada brillo
+  hl = gaussianBlur(dilate(hl, size, Math.max(1, Math.round(sigma * 1.5))), size, sigma * 0.6);
+  const sk = gaussianBlur(skin, size, sigma * 0.5);
+  const out = new Float32Array(fake.length);
+  for (let p = 0; p < n; p++) {
+    const w = Math.min(1, hl[p] * 1.4) * sk[p];
+    for (let c = 0; c < 3; c++) {
+      const i = p * 3 + c;
+      // baja frecuencia de la cara nueva + detalle fino del original
+      out[i] = Math.min(1, Math.max(0, fake[i] + w * (crop[i] - bo[i] - (fake[i] - bf[i]))));
+    }
+  }
+  return out;
 }
 
 /**
@@ -361,6 +454,8 @@ interface SwapOpts {
   color: number;
   occlusion: boolean;
   glasses: boolean;
+  /** conservar sudor, gotas y brillos de la escena */
+  sweat: boolean;
   /** modo "nuestro bebé": peso de la persona 1 (0…1); null = intercambio normal */
   mix: number | null;
 }
@@ -492,17 +587,20 @@ async function swapFace(
   let mask = baseMask(size);
   if (opts.occlusion) {
     const tx = performance.now();
-    const occ = await occlusionMask(img, face.kps, size, id);
+    const occ = await occlusionMask(img, face.kps, size, id, !opts.sweat);
     tick("xseg", tx);
     mask = mask.map((v, i) => v * occ[i]);
   }
   const tp = performance.now();
   let result = matchColor(fake, crop, mask, opts.color);
-  if (opts.glasses && face.glasses !== false) {
+  const wantGlasses = opts.glasses && face.glasses !== false;
+  if (wantGlasses || opts.sweat) {
     const tg = performance.now();
-    const g = await glassesMask(img, face.kps, size, id);
+    const labels = await parseFace(img, face.kps, id);
+    tick("parse", tg);
+    if (opts.sweat) result = transferSweat(result, crop, classMask(labels, [1, 10], size), size);
+    const g = wantGlasses ? glassesMaskFrom(labels, size) : null;
     if (g) result = restoreGlasses(result, crop, g, size);
-    tick("glasses", tg);
   }
   pasteBack(out, result, m, mask, size);
   tick("blend", tp);
