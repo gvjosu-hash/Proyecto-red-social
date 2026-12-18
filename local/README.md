@@ -2,10 +2,13 @@
 
 **Cambia caras en fotos, GIFs y WebP animados**, por completo en el navegador (también en el teléfono). No hay servidor: las fotos nunca salen del dispositivo.
 
-1. Descarga los modelos (una sola vez, ~595 MB; quedan guardados en el navegador).
-2. Añade 1–5 fotos tuyas.
-3. Elige la escena (foto, GIF o WebP animado) y toca las caras que quieres cambiar.
-4. **Crear montaje / Crear GIF** → mantén pulsado el resultado para ver el original → Guardar / Compartir.
+La pantalla de inicio es un menú: **Crear montaje**, **Nuestro bebé** y **Ajustes**. Cada opción se abre en una ventana flotante que guía paso a paso (el botón "atrás" del teléfono la cierra):
+
+1. **Tu modelo**: agrega 1–5 fotos de tu cara y toca *Generar modelo*. Las fotos quedan guardadas en el dispositivo (IndexedDB), así que la próxima vez se empieza directamente por la escena; se puede editar o borrar (Ajustes).
+2. **Escena**: *Agregar escena* (foto, GIF o WebP animado). Con una sola cara se procesa al instante; con varias, se tocan las que se cambian.
+3. **Resultado**: *Ver escena* → mantén presionado el resultado para ver la escena original → *Descargar* / *Compartir* u *Otra escena con el mismo modelo*.
+
+La primera vez, la ventana pide descargar los modelos (~595 MB, una sola vez; en la app de Android ya vienen incluidos). Calidad, lentes, sudor, oclusiones, GIFs y GPU están en **Ajustes** y se recuerdan.
 
 ## Identidad
 

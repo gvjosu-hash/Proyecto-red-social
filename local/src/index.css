@@ -42,3 +42,16 @@ body {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(300%); }
 }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes fade-out { to { opacity: 0; } }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@keyframes sheet-out { to { transform: translateY(100%); } }
+@media (min-width: 40rem) {
+  @keyframes sheet-in { from { opacity: 0; transform: translateY(1.5rem) scale(0.97); } }
+  @keyframes sheet-out { to { opacity: 0; transform: translateY(1.5rem) scale(0.97); } }
+}
+@keyframes phase-in { from { opacity: 0; transform: translateY(0.5rem); } }
+@keyframes pop { from { opacity: 0; transform: scale(0.5); } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

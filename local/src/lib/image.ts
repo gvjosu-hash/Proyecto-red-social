@@ -2,7 +2,7 @@
 import type { Img } from "./protocol";
 
 /** Decodifica un archivo (respeta la orientación EXIF) y lo reduce a `maxSide`. */
-export async function decodeFile(file: File, maxSide: number): Promise<{ img: Img; url: string }> {
+export async function decodeFile(file: Blob, maxSide: number): Promise<{ img: Img; url: string }> {
   const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
   const s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
   const w = Math.round(bmp.width * s), h = Math.round(bmp.height * s);
