@@ -8,6 +8,8 @@ export interface Settings {
   occlusion: boolean;
   glasses: boolean;
   sweat: boolean;
+  /** cuánto toma la cara la forma de la del usuario (0 = la de la escena) */
+  shape: number;
   /** animaciones: todos los fotogramas, la mitad, o según la duración */
   fluency: "auto" | "full" | "light";
   /** animaciones: mismo formato que el original o siempre GIF */
@@ -15,7 +17,7 @@ export interface Settings {
 }
 
 const KEY = "mueca.settings";
-const DEFAULTS: Settings = { boost: 1, color: true, occlusion: true, glasses: true, sweat: true, fluency: "auto", animFormat: "same" };
+const DEFAULTS: Settings = { boost: 1, color: true, occlusion: true, glasses: true, sweat: true, shape: 0.6, fluency: "auto", animFormat: "same" };
 
 export function useSettings() {
   const [s, set] = useState<Settings>(() => {

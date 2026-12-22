@@ -79,11 +79,11 @@ export function Baby({ ctx, closing, onClose }: { ctx: Ctx; closing: boolean; on
         next = await imageResult(await engine.generateBaby(MIX_GEN[mix], sex, AGES[ageIdx].v, (Math.random() * 2 ** 32) >>> 0, setProgress), true);
         if (ctx.models?.babyMissing) ctx.refreshModels();
       } else if (scene!.kind === "anim") {
-        const r = await engine.swapAnimation(selected, s.boost, s.color ? 0.5 : 0, s.occlusion, s.glasses, s.sweat, MIX[mix], "gif", scene!.frames! > 40 ? 2 : 1, setProgress);
+        const r = await engine.swapAnimation(selected, s.boost, s.color ? 0.5 : 0, s.occlusion, s.glasses, s.sweat, 0, MIX[mix], "gif", scene!.frames! > 40 ? 2 : 1, setProgress);
         const blob = new Blob([r.bytes as Uint8Array<ArrayBuffer>], { type: r.mime });
         next = { url: URL.createObjectURL(blob), blob, ms: r.ms, ext: "gif", frames: r.frames };
       } else {
-        next = await imageResult(await engine.swap(selected, s.boost, s.color ? 0.5 : 0, s.occlusion, s.glasses, s.sweat, MIX[mix], setProgress));
+        next = await imageResult(await engine.swap(selected, s.boost, s.color ? 0.5 : 0, s.occlusion, s.glasses, s.sweat, 0, MIX[mix], setProgress));
       }
       if (result) URL.revokeObjectURL(result.url);
       setResult(next);

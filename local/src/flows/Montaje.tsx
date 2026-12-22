@@ -1,6 +1,6 @@
 // "Crear montaje": 1) tu modelo facial, 2) la escena, 3) el resultado.
 import { useEffect, useRef, useState } from "react";
-import { Clapperboard, Images, Pencil, RotateCcw, ShieldCheck, Sparkles, Wand2 } from "lucide-react";
+import { Clapperboard, Images, Loader2, Pencil, RotateCcw, ShieldCheck, Sparkles, Wand2 } from "lucide-react";
 import { engine, type Progress } from "../lib/engine";
 import { MAX_FRAMES } from "../lib/anim";
 import { canEncodeWebp } from "../lib/settings";
@@ -18,7 +18,7 @@ const STEP_INDEX: Record<Step, number> = { model: 0, scene: 1, pick: 1, work: 2,
 export function Montaje({ ctx, closing, onClose }: { ctx: Ctx; closing: boolean; onClose: () => void }) {
   const mine = ctx.sources.filter((s) => s.group === "self");
   const okCount = mine.filter((s) => s.state === "ok").length;
-  const [step, setStep] = useState<Step>(ctx.modelReady && okCount ? "scene" : "model");
+  const [step, setStep] = useState<Step>(ctx.modelReady ? "scene" : "model");
   const [scene, setScene] = useState<Scene | null>(null);
   const [sceneBusy, setSceneBusy] = useState<string | null>(null);
   const [selected, setSelected] = useState<number[]>([]);
@@ -72,11 +72,11 @@ export function Montaje({ ctx, closing, onClose }: { ctx: Ctx; closing: boolean;
       if (sc.kind === "anim") {
         const step = s.fluency === "light" ? 2 : s.fluency === "full" ? 1 : sc.frames! > 40 ? 2 : 1;
         const format = s.animFormat === "same" && sc.format === "webp" && canEncodeWebp ? "webp" : "gif";
-        const r = await engine.swapAnimation(faces, s.boost, s.color ? 0.5 : 0, s.occlusion, s.glasses, s.sweat, null, format, step, setProgress);
+        const r = await engine.swapAnimation(faces, s.boost, s.color ? 0.5 : 0, s.occlusion, s.glasses, s.sweat, s.shape, null, format, step, setProgress);
         const blob = new Blob([r.bytes as Uint8Array<ArrayBuffer>], { type: r.mime });
         next = { url: URL.createObjectURL(blob), blob, ms: r.ms, ext: r.mime === "image/webp" ? "webp" : "gif", frames: r.frames };
       } else {
-        next = await imageResult(await engine.swap(faces, s.boost, s.color ? 0.5 : 0, s.occlusion, s.glasses, s.sweat, null, setProgress));
+        next = await imageResult(await engine.swap(faces, s.boost, s.color ? 0.5 : 0, s.occlusion, s.glasses, s.sweat, s.shape, null, setProgress));
       }
       setResult(next);
       setStep("ready");
@@ -152,7 +152,7 @@ export function Montaje({ ctx, closing, onClose }: { ctx: Ctx; closing: boolean;
             label="Agregar escena"
             hint="Foto, GIF o WebP animado"
             busy={sceneBusy}
-            disabled={!ctx.consent}
+            disabled={!ctx.consent || !okCount}
             onFiles={pickScene}
           />
           {errorBox}
@@ -209,6 +209,12 @@ export function Montaje({ ctx, closing, onClose }: { ctx: Ctx; closing: boolean;
 
 /** Resumen del modelo guardado: fotos apiladas y botón para editarlo. */
 function ModelCard({ photos, onEdit }: { photos: string[]; onEdit: () => void }) {
+  if (!photos.length)
+    return (
+      <div className="flex items-center gap-3 rounded-2xl border border-ink-800 p-3 text-sm text-ink-400">
+        <Loader2 className="size-5 animate-spin text-brand-400" /> Cargando tu modelo…
+      </div>
+    );
   return (
     <div className="flex items-center gap-3 rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-3">
       <div className="flex -space-x-3">

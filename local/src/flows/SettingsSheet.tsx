@@ -17,6 +17,15 @@ export function SettingsSheet({ ctx, closing, onClose }: { ctx: Ctx; closing: bo
           </div>
         </Section>
 
+        <Section title="Forma de la cara">
+          <div className="grid grid-cols-3 gap-2">
+            <Choice on={s.shape === 0} onClick={() => set({ shape: 0 })} title="De la escena" desc="Solo tus rasgos" />
+            <Choice on={s.shape === 0.6} onClick={() => set({ shape: 0.6 })} title="Equilibrada" desc="Mitad y mitad" />
+            <Choice on={s.shape === 0.9} onClick={() => set({ shape: 0.9 })} title="La tuya" desc="Contorno y proporciones" />
+          </div>
+          <p className="mt-2 text-xs text-ink-500">Ajusta el contorno, el largo de la cara y la posición de nariz y boca a los de tu modelo. En caras muy de perfil se aplica menos.</p>
+        </Section>
+
         <Section title="De la escena">
           <div className="divide-y divide-ink-800">
             <Toggle on={s.color} onChange={(v) => set({ color: v })} title="Igualar el tono de piel" desc="Tu cara toma la luz y el color de la escena." />

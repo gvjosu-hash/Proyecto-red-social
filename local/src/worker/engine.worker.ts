@@ -19,6 +19,7 @@ import {
 } from "./imaging";
 import type { WorkerRequest, WorkerResponse, SceneFace } from "../lib/protocol";
 import { canEncodeWebp, encodeGif, encodeWebp } from "./encode";
+import { applyDelta, decodeLandmarks, landmarkCrop, LMK_SIZE, shapeDelta, type Shape, userShape, warpFace } from "./reshape";
 
 // ---------------------------------------------------------------- runtime
 // Con GPU compatible (WebGPU: Chrome/Edge en Android y escritorio, Safari 26+) se
@@ -66,7 +67,8 @@ const GEN_SYN = "sg2_synthesis_fp16w";
 const ENC = "e4e_encoder_int8";
 const ENC_DATA = "e4e_encoder_int8_data"; // pesos del codificador (archivo de datos externo del grafo)
 const BABY_FIT = "baby_latent"; // direcciones de edad y sexo del generador (ver scripts/stylegan)
-export const HEAVY = [DET, ARC, SWAP, EMAP, XSEG, PARSER];
+const LMK = "landmark_106"; // 106 puntos faciales (InsightFace 2d106det): forma de la cara
+export const HEAVY = [DET, ARC, SWAP, EMAP, XSEG, PARSER, LMK];
 /** Modo bebé "desde cero": se descargan la primera vez que se usa (~350 MB). */
 const BABY_MODELS = [ENC, ENC_DATA, GEN_MAP, GEN_SYN, BABY_FIT];
 
@@ -86,6 +88,8 @@ const sessions = new Map<string, Ort.InferenceSession>();
 // Solo el modelo de intercambio (≈90 % del tiempo) va a la GPU, y su salida se valida:
 // algunos chips de móvil calculan mal con WebGPU ("malla de colores").
 const GPU_MODELS = new Set([SWAP]);
+/** Modelos pequeños: cargarlos no obliga a liberar los grandes (p. ej. el de intercambio en cada fotograma). */
+const LIGHT = new Set([DET, XSEG, GEN_MAP, PARSER, LMK]);
 const backends = new Map<string, string>();
 let emap: Float32Array | null = null;
 
@@ -94,7 +98,7 @@ async function session(name: string, id: number, label: string): Promise<Ort.Inf
   if (s) return s;
   // Los dos modelos grandes no caben cómodamente a la vez en un teléfono: uno sale cuando entra el otro.
   for (const heavy of [ARC, SWAP, GEN_SYN, ENC]) {
-    if (name !== DET && name !== XSEG && name !== GEN_MAP && heavy !== name && sessions.has(heavy)) {
+    if (!LIGHT.has(name) && heavy !== name && sessions.has(heavy)) {
       await sessions.get(heavy)!.release();
       sessions.delete(heavy);
     }
@@ -368,6 +372,7 @@ async function parseFace(img: RGBImage, kps: Pt[], id: number): Promise<Uint8Arr
   return labels;
 }
 const PARSE_SIZE = 512;
+const PARSE_EVERY = 4;
 
 /** Máscara (a `size` px) de las clases indicadas. */
 function classMask(labels: Uint8Array, classes: number[], size: number): Float32Array {
@@ -459,6 +464,52 @@ interface SwapOpts {
   sweat: boolean;
   /** modo "nuestro bebé": peso de la persona 1 (0…1); null = intercambio normal */
   mix: number | null;
+  /** cuánto se adapta la forma de la cara de la escena a la del usuario (0…1) */
+  shape: number;
+}
+
+/** 106 puntos faciales de la cara dentro de `bbox`. */
+async function landmarks(img: RGBImage, bbox: Face["bbox"], id: number): Promise<Shape> {
+  const lm = await session(LMK, id, "puntos faciales");
+  const c = landmarkCrop(bbox);
+  const crop = warpCrop(img, c.m, LMK_SIZE);
+  const input = toCHW(crop, LMK_SIZE, 0, 1 / 255); // RGB 0…255: el modelo normaliza dentro
+  const r = await lm.run({ [lm.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, LMK_SIZE, LMK_SIZE]) });
+  return decodeLandmarks(r[lm.outputNames[0]].data as Float32Array, c);
+}
+
+const shapeCache = { key: "", shape: null as Shape | null };
+/** Forma de la cara del usuario, medida en sus fotos. */
+async function selfShape(id: number): Promise<Shape | null> {
+  const list = [...sources.entries()].filter(([, s]) => s.group === "self").sort(([a], [b]) => (a < b ? -1 : 1));
+  const key = list.map(([k]) => k).join("|");
+  if (shapeCache.key !== key) {
+    const shapes: Shape[] = [];
+    for (const [, { img, face }] of list) shapes.push(await landmarks(img, face.bbox, id));
+    shapeCache.key = key;
+    shapeCache.shape = userShape(shapes);
+  }
+  return shapeCache.shape;
+}
+
+/**
+ * Deforma la escena para que la cara tenga (en parte) la forma de la del usuario.
+ * `prev`: desplazamiento del fotograma anterior (animaciones), para suavizarlo.
+ */
+async function reshape(
+  img: RGBImage, face: Face, user: Shape, strength: number, id: number, prev?: Shape | null,
+): Promise<{ img: RGBImage; face: Face; delta: Shape | null }> {
+  const t = performance.now();
+  const L = await landmarks(img, face.bbox, id);
+  let D = shapeDelta(L, user, strength);
+  if (prev) {
+    const cur = D ?? new Float64Array(212);
+    D = cur.map((v, i) => 0.5 * v + 0.5 * prev[i]) as Shape;
+  }
+  if (!D) return { img, face, delta: null };
+  const w = warpFace(img, L, applyDelta(L, D), face.bbox);
+  tick("shape", t);
+  return { img: w.image, face: { ...face, kps: face.kps.map(w.forward) }, delta: D };
 }
 
 /** Tiempos acumulados por etapa (ms), para diagnosticar rendimiento. */
@@ -568,6 +619,7 @@ async function abandonGpu(id: number) {
 
 async function swapFace(
   img: RGBImage, out: RGBImage, face: Face, latent: Ort.Tensor, opts: SwapOpts, id: number, onTile?: () => void,
+  parseCache?: { labels: Uint8Array | null; age: number },
 ) {
   let sw = await session(SWAP, id, "modelo de intercambio");
   const k = opts.boost, M = 128, size = M * k;
@@ -634,7 +686,16 @@ async function swapFace(
   const wantGlasses = opts.glasses && face.glasses !== false;
   if (wantGlasses || opts.sweat) {
     const tg = performance.now();
-    const labels = await parseFace(img, face.kps, id);
+    // En animaciones la segmentación (en coordenadas de la cara alineada, casi igual
+    // de un fotograma al siguiente) se recalcula solo cada PARSE_EVERY fotogramas.
+    let labels: Uint8Array;
+    if (parseCache?.labels && parseCache.age < PARSE_EVERY - 1) {
+      labels = parseCache.labels;
+      parseCache.age++;
+    } else {
+      labels = await parseFace(img, face.kps, id);
+      if (parseCache) [parseCache.labels, parseCache.age] = [labels, 0];
+    }
     tick("parse", tg);
     if (opts.sweat) result = transferSweat(result, crop, classMask(labels, [1, 10], size), size);
     const g = wantGlasses ? glassesMaskFrom(labels, size) : null;
@@ -656,13 +717,19 @@ const copyImg = (img: RGBImage): RGBImage => ({ width: img.width, height: img.he
 async function swap(id: number, faceIdx: number[], opts: SwapOpts): Promise<RGBImage> {
   if (!scene) throw new Error("Primero elige la foto de la escena");
   const latents = await latentsFor(id, faceIdx.map((i) => scene!.faces[i]).filter(Boolean), opts);
-  const out = copyImg(scene.img);
+  let src = scene.img, out = copyImg(scene.img);
   const steps = faceIdx.length * opts.boost * opts.boost;
   let done = 0;
-  for (const [n, face] of faceIdx.map((i) => scene!.faces[i]).filter(Boolean).entries()) {
+  const user = opts.mix === null && opts.shape > 0 ? await selfShape(id) : null;
+  for (const [n, sceneFace] of faceIdx.map((i) => scene!.faces[i]).filter(Boolean).entries()) {
     const label = `Intercambiando cara ${n + 1} de ${faceIdx.length}…`;
     post({ type: "progress", id, label, value: done / steps });
-    await swapFace(scene.img, out, face, latents[n], opts, id, () => post({ type: "progress", id, label, value: ++done / steps }));
+    let face = sceneFace;
+    if (user) {
+      const r = await reshape(out, face, user, opts.shape, id);
+      if (r.delta) [src, out, face] = [r.img, copyImg(r.img), r.face];
+    }
+    await swapFace(src, out, face, latents[n], opts, id, () => post({ type: "progress", id, label, value: ++done / steps }));
   }
   return out;
 }
@@ -948,6 +1015,9 @@ async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, form
   // pagar la segmentación en cada fotograma de quien no los lleva.
   const hasGlasses: boolean[] = [];
   for (const tr of kps) hasGlasses.push(opts.glasses && !!tr[0] && !!(await glassesMask(frames[0], tr[0], 128, id)));
+  const user = opts.mix === null && opts.shape > 0 ? await selfShape(id) : null;
+  const deltas: (Shape | null)[] = kps.map(() => null);
+  const parses = kps.map(() => ({ labels: null as Uint8Array | null, age: 0 }));
   const tDetect = performance.now();
 
   // ---- 2ª pasada: intercambiar
@@ -964,10 +1034,17 @@ async function swapAnimation(id: number, faceIdx: number[], opts: SwapOpts, form
       reused++;
       continue;
     }
-    const res = copyImg(frame);
+    let src = frame, res = copyImg(frame);
     for (const [ti, tr] of kps.entries()) {
       const k = tr[t];
-      if (k) await swapFace(frame, res, { bbox: boxOf(k), score: 1, kps: k, glasses: hasGlasses[ti] }, latents[ti], opts, id);
+      if (!k) continue;
+      let face: Face = { bbox: boxOf(k), score: 1, kps: k, glasses: hasGlasses[ti] };
+      if (user) {
+        const r = await reshape(res, face, user, opts.shape, id, deltas[ti]);
+        deltas[ti] = r.delta;
+        if (r.delta) [src, res, face] = [r.img, copyImg(r.img), r.face];
+      }
+      await swapFace(src, res, face, latents[ti], opts, id, undefined, parses[ti]);
     }
     out.push(res);
   }

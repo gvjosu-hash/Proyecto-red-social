@@ -34,6 +34,10 @@ cat models-src/sg2_synthesis_fp16w.onnx.part-* > "$CACHE/sg2_synthesis_fp16w.onn
 cp models-src/sg2_mapping_fp16w.onnx "$CACHE/sg2_mapping_fp16w.onnx"
 MODELS+=(sg2_mapping_fp16w sg2_synthesis_fp16w)
 
+# 106 puntos faciales (InsightFace 2d106det, 5 MB): forma de la cara para adaptarla a la del usuario
+cp models-src/landmark_106.onnx "$CACHE/landmark_106.onnx"
+MODELS+=(landmark_106)
+
 # Codificador e4e (int8): convierte la foto de cada padre en su "modelo" (latente W+) del generador.
 # El grafo y sus pesos vienen en dos archivos; el motor los une al cargarlo (externalData).
 E4E="https://huggingface.co/jqhisme/e4e-ffhq-onnx/resolve/main"

@@ -83,14 +83,14 @@ export const engine = {
   removeSource: (key: string) => call<null>({ type: "removeSource", key }),
   setScene: (image: Img) => call<SceneFace[]>({ type: "scene", image }),
   /** mix: modo "nuestro bebé" (peso de la persona 1); null = cambiar cara */
-  swap: (faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, sweat: boolean, mix: number | null, onProgress: (p: Progress) => void) =>
-    call<Img & { ms: number }>({ type: "swap", faces, boost, color, occlusion, glasses, sweat, mix }, onProgress),
+  swap: (faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, sweat: boolean, shape: number, mix: number | null, onProgress: (p: Progress) => void) =>
+    call<Img & { ms: number }>({ type: "swap", faces, boost, color, occlusion, glasses, sweat, shape, mix }, onProgress),
   setAnimation: (frames: Img[], delays: number[]) =>
     call<SceneFace[]>({ type: "animScene", frames, delays }, undefined, frames.map((f) => f.data.buffer)),
   swapAnimation: (
-    faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, sweat: boolean, mix: number | null, format: "gif" | "webp",
+    faces: number[], boost: number, color: number, occlusion: boolean, glasses: boolean, sweat: boolean, shape: number, mix: number | null, format: "gif" | "webp",
     step: number, onProgress: (p: Progress) => void,
-  ) => call<AnimResult>({ type: "swapAnim", faces, boost, color, occlusion, glasses, sweat, mix, format, step }, onProgress),
+  ) => call<AnimResult>({ type: "swapAnim", faces, boost, color, occlusion, glasses, sweat, shape, mix, format, step }, onProgress),
   /** Modo bebé "desde cero": fusiona a las dos personas y genera la imagen del niño/a. */
   generateBaby: (mix: number, sex: "boy" | "girl", age: number, seed: number, onProgress: (p: Progress) => void) =>
     call<Img & { ms: number }>({ type: "babyGen", mix, sex, age, seed }, onProgress),
