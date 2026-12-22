@@ -31,6 +31,7 @@ let gpu = false;
 async function detectGpu(): Promise<boolean> {
   const mode = self.name; // "gpu-off" | "gpu-force" | "gpu-broken" (pruebas) | otro
   if (mode === "gpu-broken") return true;
+  if (mode === "gpu-mesh") return "gpu" in navigator && !!(await (navigator as unknown as { gpu: GPU }).gpu.requestAdapter().catch(() => null));
   if (mode === "gpu-off" || !("gpu" in navigator)) return false;
   try {
     const adapter = await (navigator as unknown as { gpu: GPU }).gpu.requestAdapter();
@@ -528,6 +529,33 @@ function plausibleOutput(inputHWC: Float32Array, predCHW: Float32Array, M: numbe
   return corr >= 0.6 && ratio <= 2.5 && ratio >= 0.25 && sd >= 0.03;
 }
 
+let gpuVerified = false;
+
+/**
+ * Comprobación definitiva de la GPU, una sola vez por dispositivo: el mismo recorte
+ * se calcula también en la CPU y se comparan. Algunos controladores de teléfono dan
+ * una salida que "parece" una cara (pasa plausibleOutput) pero con una malla o
+ * deformaciones encima; la CPU es la referencia exacta.
+ */
+async function gpuMatchesCpu(bytesInput: Float32Array, latent: Ort.Tensor, gpuPred: Float32Array, M: number): Promise<boolean> {
+  const cpu = await ort.InferenceSession.create(await loadModel(SWAP, () => {}), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+  try {
+    const r = await cpu.run({ [cpu.inputNames[0]]: new ort.Tensor("float32", bytesInput, [1, 3, M, M]), [cpu.inputNames[1]]: latent });
+    const ref = r[cpu.outputNames[0]].data as Float32Array;
+    let sum = 0, big = 0;
+    for (let i = 0; i < ref.length; i++) {
+      const d = Math.abs(Math.min(1, Math.max(0, ref[i])) - Math.min(1, Math.max(0, gpuPred[i])));
+      sum += d;
+      if (d > 0.1) big++;
+    }
+    const mae = sum / ref.length, frac = big / ref.length;
+    console.info(`[mueca] GPU frente a CPU: error medio ${mae.toFixed(4)}, píxeles muy distintos ${(frac * 100).toFixed(2)} %`);
+    return mae < 0.012 && frac < 0.01;
+  } finally {
+    await cpu.release().catch(() => {});
+  }
+}
+
 /** La GPU ha dado una salida imposible: se abandona y se sigue en la CPU. */
 async function abandonGpu(id: number) {
   gpu = false;
@@ -567,7 +595,17 @@ async function swapFace(
         if (!plausibleOutput(tile, pred, M)) console.warn("[mueca] salida dudosa en CPU (solo diagnóstico)");
       } else {
         if (self.name === "gpu-broken") pred = pred.map((_, i) => ((i * 7919) % 13) / 12); // simulación para pruebas
-        if (!plausibleOutput(tile, pred, M)) {
+        if (self.name === "gpu-mesh") pred = pred.map((v, i) => v + ((((i % M) >> 3) + ((i / M) >> 3)) % 2 ? 0.04 : -0.04)); // malla sutil (pruebas)
+        let ok = plausibleOutput(tile, pred, M);
+        if (ok && !gpuVerified) {
+          post({ type: "progress", id, label: "Comprobando la GPU de este teléfono (solo la primera vez)…", value: -1 });
+          ok = await gpuMatchesCpu(input, latent, pred, M);
+          if (ok) {
+            gpuVerified = true;
+            post({ type: "notice", id, kind: "gpu-verified" });
+          }
+        }
+        if (!ok) {
           await abandonGpu(id);
           sw = await session(SWAP, id, "modelo de intercambio");
           pred = await run();
@@ -954,6 +992,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
   }
   if (req.type === "init") {
     cancelFlag = req.cancelFlag;
+    gpuVerified = req.gpuVerified;
     return;
   }
   try {

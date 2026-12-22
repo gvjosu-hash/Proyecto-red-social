@@ -22,7 +22,7 @@ export type WorkerRequest =
   | { id: number; type: "babyGen"; mix: number; sex: "boy" | "girl"; age: number; seed: number }
   | { id: number; type: "cancel" }
   /** bandera de cancelación compartida (si hay SharedArrayBuffer): el worker la lee al instante */
-  | { id: number; type: "init"; cancelFlag: Int32Array | null };
+  | { id: number; type: "init"; cancelFlag: Int32Array | null; gpuVerified: boolean };
 
 export interface AnimResult {
   bytes: Uint8Array;
@@ -35,7 +35,7 @@ export type WorkerResponse =
   | { type: "progress"; id: number; label: string; value: number }
   | { type: "result"; id: number; data: unknown }
   | { type: "error"; id: number; message: string }
-  | { type: "notice"; id: number; kind: "gpu-failed" };
+  | { type: "notice"; id: number; kind: "gpu-failed" | "gpu-verified" };
 
 type Dist<T> = T extends unknown ? Omit<T, "id"> : never;
 export type Request = Dist<WorkerRequest>;

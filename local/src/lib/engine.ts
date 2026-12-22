@@ -21,25 +21,28 @@ type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; onPr
 // ?gpu=off | ?gpu=force | ?gpu=broken (pruebas). Sin parámetro, se respeta la preferencia guardada.
 const GPU_PREF = "mueca.gpu";
 const gpuParam = new URLSearchParams(location.search).get("gpu") ?? (localStorage.getItem(GPU_PREF) === "off" ? "off" : null);
+/** La GPU de este dispositivo ya dio el mismo resultado que la CPU (se comprueba una vez). */
+const GPU_OK = "mueca.gpuOk.v1";
 export const gpuPreference = {
   enabled: () => localStorage.getItem(GPU_PREF) !== "off",
   set: (on: boolean) => (on ? localStorage.removeItem(GPU_PREF) : localStorage.setItem(GPU_PREF, "off")),
 };
-let noticeHandler: ((kind: "gpu-failed") => void) | null = null;
-export const onNotice = (fn: (kind: "gpu-failed") => void) => (noticeHandler = fn);
+let noticeHandler: ((kind: "gpu-failed" | "gpu-verified") => void) | null = null;
+export const onNotice = (fn: (kind: "gpu-failed" | "gpu-verified") => void) => (noticeHandler = fn);
 const worker = new Worker(new URL("../worker/engine.worker.ts", import.meta.url), {
   type: "module",
-  name: gpuParam === "off" ? "gpu-off" : gpuParam === "force" ? "gpu-force" : gpuParam === "broken" ? "gpu-broken" : "mueca",
+  name: gpuParam === "off" ? "gpu-off" : gpuParam === "force" ? "gpu-force" : gpuParam === "broken" ? "gpu-broken" : gpuParam === "mesh" ? "gpu-mesh" : "mueca",
 });
 const pending = new Map<number, Pending>();
 // Con aislamiento entre orígenes (COOP/COEP) hay SharedArrayBuffer: cancelar es inmediato
 // aunque el worker esté ocupado calculando y no atienda mensajes.
 let cancelFlag = typeof SharedArrayBuffer !== "undefined" ? new Int32Array(new SharedArrayBuffer(4)) : null;
+const gpuVerified = localStorage.getItem(GPU_OK) === "1" && !gpuParam;
 try {
-  worker.postMessage({ type: "init", id: 0, cancelFlag });
+  worker.postMessage({ type: "init", id: 0, cancelFlag, gpuVerified });
 } catch {
   cancelFlag = null; // SharedArrayBuffer existe pero no se puede compartir con el worker
-  worker.postMessage({ type: "init", id: 0, cancelFlag });
+  worker.postMessage({ type: "init", id: 0, cancelFlag, gpuVerified });
 }
 let nextId = 1;
 
@@ -47,6 +50,7 @@ worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
   const msg = ev.data;
   if (msg.type === "notice") {
     if (msg.kind === "gpu-failed") gpuPreference.set(false); // no volver a intentarlo en este dispositivo
+    if (msg.kind === "gpu-verified") return void localStorage.setItem(GPU_OK, "1");
     noticeHandler?.(msg.kind);
     return;
   }
